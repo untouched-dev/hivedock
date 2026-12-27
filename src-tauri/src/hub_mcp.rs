@@ -332,6 +332,33 @@ fn mcp_tools_list() -> Value {
                         "limit": { "type": "integer", "default": 20 }
                     }
                 }
+            },
+            {
+                "name": "fleet_task_upsert",
+                "description": "Queue a sandboxed agent task (worktree or directory) in HiveDock's Fleet Task Queue.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "title": { "type": "string" },
+                        "workspace_path": { "type": "string" },
+                        "command": { "type": "string" },
+                        "sandbox_mode": { "type": "string", "enum": ["directory", "worktree"] },
+                        "agent_kind": { "type": "string" },
+                        "priority": { "type": "string", "enum": ["low", "medium", "high", "urgent"] }
+                    },
+                    "required": ["title", "workspace_path", "command"]
+                }
+            },
+            {
+                "name": "fleet_task_run",
+                "description": "Execute a queued sandboxed agent task by id.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "task_id": { "type": "string" }
+                    },
+                    "required": ["task_id"]
+                }
             }
         ]
     })
@@ -428,6 +455,19 @@ pub async fn http_mcp_handler(
                     let limit = args.get("limit").and_then(|v| v.as_u64()).map(|n| n as usize);
                     dolt_versioning::vault_log(branch, limit)
                         .and_then(|r| serde_json::to_string_pretty(&r).map_err(|e| e.to_string()))
+                }
+                "fleet_task_upsert" => {
+                    match serde_json::from_value::<fleet_specs::UpsertTaskInput>(args) {
+                        Ok(inp) => fleet_specs::fleet_task_upsert(app, inp)
+                            .and_then(|t| serde_json::to_string_pretty(&t).map_err(|e| e.to_string())),
+                        Err(e) => Err(format!("Invalid arguments: {e}")),
+                    }
+                }
+                "fleet_task_run" => {
+                    let id = args.get("task_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    fleet_specs::fleet_task_run(app, id)
+                        .await
+                        .and_then(|t| serde_json::to_string_pretty(&t).map_err(|e| e.to_string()))
                 }
                 other => Err(format!("Unknown tool '{other}'")),
             };

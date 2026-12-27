@@ -1424,6 +1424,21 @@ pub async fn dispatch(app: &AppHandle, cmd: &str, args: Value) -> Result<Value, 
             let _spec_id = web_runtime::decode_required(&args, "spec_id", "specId")?;
             unwrap_result_json(crate::fleet_specs::fleet_spec_verify(app.clone(), _spec_id).await)
         }
+        "fleet_tasks_list" => {
+            unwrap_result_json(crate::fleet_specs::fleet_tasks_list())
+        }
+        "fleet_task_upsert" => {
+            let _input = web_runtime::decode_required(&args, "input", "input")?;
+            unwrap_result_json(crate::fleet_specs::fleet_task_upsert(app.clone(), _input))
+        }
+        "fleet_task_delete" => {
+            let _id = web_runtime::decode_required(&args, "id", "id")?;
+            unwrap_result_json(crate::fleet_specs::fleet_task_delete(app.clone(), _id))
+        }
+        "fleet_task_run" => {
+            let _task_id = web_runtime::decode_required(&args, "task_id", "taskId")?;
+            unwrap_result_json(crate::fleet_specs::fleet_task_run(app.clone(), _task_id).await)
+        }
         "code_graph_export_fras" => {
             let _repo_path = web_runtime::decode_required(&args, "repo_path", "repoPath")?;
             unwrap_result_json(crate::code_graph::code_graph_export_fras(_repo_path))

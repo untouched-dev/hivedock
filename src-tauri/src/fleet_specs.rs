@@ -134,6 +134,24 @@ fn open_db_at(path: &Path) -> Result<Connection, String> {
             finished_at TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_fleet_runs_spec ON fleet_runs(spec_id);
+
+        CREATE TABLE IF NOT EXISTS fleet_tasks (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            agent_kind TEXT NOT NULL DEFAULT 'claude',
+            workspace_path TEXT NOT NULL,
+            sandbox_mode TEXT NOT NULL DEFAULT 'directory',
+            branch_name TEXT,
+            command TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'queued',
+            priority TEXT NOT NULL DEFAULT 'medium',
+            spec_id TEXT,
+            exit_code INTEGER,
+            output_tail TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
         "#,
     )
     .map_err(|e| format!("init fleet-specs schema: {e}"))?;
@@ -404,6 +422,235 @@ pub async fn fleet_spec_verify(app: AppHandle, spec_id: String) -> Result<Verifi
 
     let _ = app.emit(UPDATED_EVENT, ());
     Ok(run)
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct FleetTask {
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    pub agent_kind: String,
+    pub workspace_path: String,
+    pub sandbox_mode: String, // "directory" | "worktree"
+    pub branch_name: Option<String>,
+    pub command: String,
+    pub status: String, // "queued" | "running" | "review" | "completed" | "failed"
+    pub priority: String, // "low" | "medium" | "high" | "urgent"
+    pub spec_id: Option<String>,
+    pub exit_code: Option<i32>,
+    pub output_tail: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct UpsertTaskInput {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default = "default_agent")]
+    pub agent_kind: String,
+    pub workspace_path: String,
+    #[serde(default = "default_sandbox")]
+    pub sandbox_mode: String,
+    #[serde(default)]
+    pub branch_name: Option<String>,
+    pub command: String,
+    #[serde(default = "default_priority")]
+    pub priority: String,
+    #[serde(default)]
+    pub spec_id: Option<String>,
+}
+
+fn default_sandbox() -> String { "directory".into() }
+fn default_priority() -> String { "medium".into() }
+
+fn row_to_task(r: &rusqlite::Row<'_>) -> rusqlite::Result<FleetTask> {
+    Ok(FleetTask {
+        id: r.get(0)?,
+        title: r.get(1)?,
+        description: r.get(2)?,
+        agent_kind: r.get(3)?,
+        workspace_path: r.get(4)?,
+        sandbox_mode: r.get(5)?,
+        branch_name: r.get(6)?,
+        command: r.get(7)?,
+        status: r.get(8)?,
+        priority: r.get(9)?,
+        spec_id: r.get(10)?,
+        exit_code: r.get(11)?,
+        output_tail: r.get(12)?,
+        created_at: r.get(13)?,
+        updated_at: r.get(14)?,
+    })
+}
+
+pub fn fleet_tasks_list() -> Result<Vec<FleetTask>, String> {
+    let _g = spec_guard().lock().map_err(|_| "fleet specs lock poisoned".to_string())?;
+    let conn = open_db()?;
+    let mut stmt = conn
+        .prepare("SELECT id, title, description, agent_kind, workspace_path, sandbox_mode, branch_name, command, status, priority, spec_id, exit_code, output_tail, created_at, updated_at FROM fleet_tasks ORDER BY updated_at DESC")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], row_to_task)
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    Ok(rows)
+}
+
+pub fn fleet_task_upsert(app: AppHandle, input: UpsertTaskInput) -> Result<FleetTask, String> {
+    if input.title.trim().is_empty() || input.command.trim().is_empty() {
+        return Err("Task title and command are required".into());
+    }
+    let task = {
+        let _g = spec_guard().lock().map_err(|_| "fleet specs lock poisoned".to_string())?;
+        let conn = open_db()?;
+        let id = input
+            .id
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("task-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]));
+        let now = Utc::now().to_rfc3339();
+        conn.execute(
+            "INSERT INTO fleet_tasks (id, title, description, agent_kind, workspace_path, sandbox_mode, branch_name, command, status, priority, spec_id, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'queued', ?9, ?10, ?11, ?12)
+             ON CONFLICT(id) DO UPDATE SET
+               title = excluded.title,
+               description = excluded.description,
+               agent_kind = excluded.agent_kind,
+               workspace_path = excluded.workspace_path,
+               sandbox_mode = excluded.sandbox_mode,
+               branch_name = excluded.branch_name,
+               command = excluded.command,
+               priority = excluded.priority,
+               spec_id = excluded.spec_id,
+               updated_at = excluded.updated_at",
+            params![
+                id,
+                input.title.trim(),
+                input.description.trim(),
+                input.agent_kind.trim(),
+                input.workspace_path.trim(),
+                input.sandbox_mode.trim(),
+                input.branch_name.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+                input.command.trim(),
+                input.priority.trim(),
+                input.spec_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+                now,
+                now,
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        conn.query_row(
+            "SELECT id, title, description, agent_kind, workspace_path, sandbox_mode, branch_name, command, status, priority, spec_id, exit_code, output_tail, created_at, updated_at FROM fleet_tasks WHERE id = ?1",
+            params![id],
+            row_to_task,
+        )
+        .map_err(|e| e.to_string())?
+    };
+    let _ = app.emit(UPDATED_EVENT, ());
+    Ok(task)
+}
+
+pub fn fleet_task_delete(app: AppHandle, id: String) -> Result<(), String> {
+    {
+        let _g = spec_guard().lock().map_err(|_| "fleet specs lock poisoned".to_string())?;
+        let conn = open_db()?;
+        conn.execute("DELETE FROM fleet_tasks WHERE id = ?1", params![&id]).map_err(|e| e.to_string())?;
+    }
+    let _ = app.emit(UPDATED_EVENT, ());
+    Ok(())
+}
+
+pub async fn fleet_task_run(app: AppHandle, task_id: String) -> Result<FleetTask, String> {
+    let task = {
+        let _g = spec_guard().lock().map_err(|_| "fleet specs lock poisoned".to_string())?;
+        let conn = open_db()?;
+        conn.query_row(
+            "SELECT id, title, description, agent_kind, workspace_path, sandbox_mode, branch_name, command, status, priority, spec_id, exit_code, output_tail, created_at, updated_at FROM fleet_tasks WHERE id = ?1",
+            params![&task_id],
+            row_to_task,
+        )
+        .map_err(|e| format!("Task '{task_id}' not found: {e}"))?
+    };
+    if !Path::new(&task.workspace_path).is_dir() {
+        return Err(format!("Workspace directory does not exist: {}", task.workspace_path));
+    }
+
+    let updated = tokio::task::spawn_blocking(move || -> Result<FleetTask, String> {
+        let mut run_dir = PathBuf::from(&task.workspace_path);
+        let mut worktree_created = false;
+        if task.sandbox_mode == "worktree" {
+            let wt_dir = std::env::temp_dir().join(format!("hivedock-wt-{}", task.id));
+            let branch = task.branch_name.clone().unwrap_or_else(|| format!("hivedock/{}", task.id));
+            let _ = fs::remove_dir_all(&wt_dir);
+            let wt_out = Command::new("git")
+                .args(["worktree", "add", "-B", &branch, wt_dir.to_str().unwrap_or("")])
+                .current_dir(&task.workspace_path)
+                .output();
+            if let Ok(o) = wt_out {
+                if o.status.success() {
+                    run_dir = wt_dir;
+                    worktree_created = true;
+                }
+            }
+        }
+
+        #[cfg(windows)]
+        let output = Command::new("cmd").args(["/C", &task.command]).current_dir(&run_dir).output();
+        #[cfg(not(windows))]
+        let output = Command::new("sh").args(["-c", &task.command]).current_dir(&run_dir).output();
+
+        let (code, combined) = match output {
+            Ok(out) => {
+                let c = out.status.code().unwrap_or(-1);
+                let mut t = String::from_utf8_lossy(&out.stdout).to_string();
+                let err = String::from_utf8_lossy(&out.stderr);
+                if !err.is_empty() {
+                    if !t.is_empty() { t.push('\n'); }
+                    t.push_str(&err);
+                }
+                (c, t)
+            }
+            Err(e) => (-1, format!("Failed to spawn task command: {e}")),
+        };
+
+        if worktree_created {
+            let _ = Command::new("git")
+                .args(["worktree", "remove", "--force", run_dir.to_str().unwrap_or("")])
+                .current_dir(&task.workspace_path)
+                .output();
+        }
+
+        let tail = if combined.chars().count() > MAX_OUTPUT_CHARS {
+            let skip = combined.chars().count() - MAX_OUTPUT_CHARS;
+            format!("... (truncated)\n{}", combined.chars().skip(skip).collect::<String>())
+        } else {
+            combined
+        };
+        let status = if code == 0 { "completed" } else { "failed" };
+        let now = Utc::now().to_rfc3339();
+        let _g = spec_guard().lock().map_err(|_| "fleet specs lock poisoned".to_string())?;
+        let conn = open_db()?;
+        conn.execute(
+            "UPDATE fleet_tasks SET status = ?2, exit_code = ?3, output_tail = ?4, updated_at = ?5 WHERE id = ?1",
+            params![&task.id, status, code, &tail, &now],
+        )
+        .map_err(|e| e.to_string())?;
+        conn.query_row(
+            "SELECT id, title, description, agent_kind, workspace_path, sandbox_mode, branch_name, command, status, priority, spec_id, exit_code, output_tail, created_at, updated_at FROM fleet_tasks WHERE id = ?1",
+            params![&task.id],
+            row_to_task,
+        )
+        .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|_| "Task execution interrupted".to_string())??;
+
+    let _ = app.emit(UPDATED_EVENT, ());
+    Ok(updated)
 }
 
 #[cfg(test)]
