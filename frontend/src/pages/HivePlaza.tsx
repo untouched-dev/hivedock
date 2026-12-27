@@ -11,7 +11,7 @@ import { plazaApi } from '../features/plaza/api'
 
 type PlazaTab = 'discover' | 'library' | 'compose'
 
-/** 蜂巢广场：必须先登录 AI 时刻账号再使用；登录后可浏览「发现」、管理「已获取」或「发布」卡片。 */
+/** Self-hosted Hive Plaza (`plaza.untouched.dev`): discover, manage acquired cards, or publish new cards. */
 export const HivePlaza = memo(function HivePlaza({ onOpenSkills }: {
   onOpenSkills?: () => void
 }) {

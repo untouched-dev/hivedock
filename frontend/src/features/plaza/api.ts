@@ -25,6 +25,8 @@ export const plazaApi = {
   account: () => invoke<HivePlazaAccount>('hive_plaza_account'),
   login: (identity: string, password: string) =>
     invoke<HivePlazaAccount>('hive_plaza_login', { identity, password }),
+  register: (email: string, username: string, password: string) =>
+    invoke<HivePlazaAccount>('hive_plaza_register', { email, username, password }),
   verify: () => invoke<HivePlazaAccount>('hive_plaza_verify'),
   logout: () => invoke<HivePlazaAccount>('hive_plaza_logout'),
   setServer: (url: string | null) => invoke<HivePlazaAccount>('hive_plaza_set_server', { url }),

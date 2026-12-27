@@ -25,7 +25,7 @@ export const LOCALES = [
 
 export type Locale = (typeof LOCALES)[number]
 
-export const DEFAULT_LOCALE: Locale = 'en'
+export const DEFAULT_LOCALE: Locale = 'de'
 
 /** Cookie persisted across reloads and read by the login screen / server. */
 export const LOCALE_COOKIE = 'HIVEDOCK_LOCALE'

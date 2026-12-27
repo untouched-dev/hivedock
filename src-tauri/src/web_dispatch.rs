@@ -900,6 +900,13 @@ pub async fn dispatch(app: &AppHandle, cmd: &str, args: Value) -> Result<Value, 
             let _password = web_runtime::decode_required(&args, "password", "password")?;
             unwrap_result_json(crate::hive_plaza::hive_plaza_login(_telemetry_state, _identity, _password).await)
         }
+        "hive_plaza_register" => {
+            let _telemetry_state = web_runtime::Manager::try_state(app).ok_or_else(|| "Required server state missing".to_string())?;
+            let _email = web_runtime::decode_required(&args, "email", "email")?;
+            let _username = web_runtime::decode_optional(&args, "username", "username")?.unwrap_or_default();
+            let _password = web_runtime::decode_required(&args, "password", "password")?;
+            unwrap_result_json(crate::hive_plaza::hive_plaza_register(_telemetry_state, _email, _username, _password).await)
+        }
         "hive_plaza_verify" => {
             let _telemetry_state = web_runtime::Manager::try_state(app).ok_or_else(|| "Required server state missing".to_string())?;
             unwrap_result_json(crate::hive_plaza::hive_plaza_verify(_telemetry_state).await)
@@ -1483,6 +1490,12 @@ pub async fn dispatch(app: &AppHandle, cmd: &str, args: Value) -> Result<Value, 
         "ws_pods_list" => {
             unwrap_result_json(crate::workspace_board::ws_pods_list())
         }
+        "ws_pod_create" => {
+            let _name = web_runtime::decode_required(&args, "name", "name")?;
+            let _topic = web_runtime::decode_optional(&args, "topic", "topic")?;
+            let _members: Option<Vec<String>> = web_runtime::decode_optional(&args, "members", "members")?;
+            unwrap_result_json(crate::workspace_board::ws_pod_create(app.clone(), _name, _topic, _members))
+        }
         "ws_pod_messages" => {
             let _pid = web_runtime::decode_required(&args, "pod_id", "podId")?;
             let _since = web_runtime::decode_optional(&args, "since_id", "sinceId")?;
@@ -1504,6 +1517,15 @@ pub async fn dispatch(app: &AppHandle, cmd: &str, args: Value) -> Result<Value, 
             let _st = web_runtime::decode_optional(&args, "status", "status")?;
             unwrap_result_json(crate::workspace_board::ws_approvals_list(_st))
         }
+        "ws_approval_create" => {
+            let _action = web_runtime::decode_required(&args, "action", "action")?;
+            let _req_by = web_runtime::decode_optional(&args, "requested_by", "requestedBy")?.unwrap_or_else(|| "admin".into());
+            let _risk = web_runtime::decode_optional(&args, "risk", "risk")?.unwrap_or_else(|| "medium".into());
+            let _target = web_runtime::decode_optional(&args, "target", "target")?.unwrap_or_else(|| "workspace".into());
+            let _params = web_runtime::decode_optional(&args, "params_json", "paramsJson")?.unwrap_or_else(|| "{}".into());
+            let _ttl = web_runtime::decode_optional::<i64>(&args, "ttl_minutes", "ttlMinutes")?.unwrap_or(60);
+            unwrap_result_json(crate::workspace_board::ws_approval_create(app.clone(), _action, _req_by, _risk, _target, _params, _ttl))
+        }
         "ws_approval_resolve" => {
             let _id = web_runtime::decode_required(&args, "id", "id")?;
             let _ok = web_runtime::decode_required(&args, "approve", "approve")?;
@@ -1520,6 +1542,9 @@ pub async fn dispatch(app: &AppHandle, cmd: &str, args: Value) -> Result<Value, 
         }
         "system_doctor" => {
             to_json(crate::doctor::run_doctor())
+        }
+        "webdav_status" => {
+            unwrap_result_json(crate::webdav::webdav_status())
         }
         // ── Hot-Load Plugin System ────────────────────────────────────────
         "hotplug_list" => {

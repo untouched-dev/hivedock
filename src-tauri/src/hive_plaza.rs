@@ -1,9 +1,10 @@
-//! 蜂巢广场账号：复用 AI 时刻（ai-moment）的账号密码登录。
+//! Self-hosted Hive Plaza client (`https://plaza.untouched.dev`).
 //!
-//! HiveDock 不保存密码，只把服务端返回的会话凭证加密后写入 app_settings。
-//! 登录请求携带 `client: "hivedock"`：服务端按客户端区分会话后，网页端与
-//! HiveDock 不再互相顶下线；尚未支持该字段的服务端会忽略它。
-//! 设计见 docs/36-hive-plaza-design.md。
+//! HiveDock never stores plaintext passwords: it encrypts the returned session
+//! token in `app_settings`. When running in headless hub mode with
+//! `HIVEDOCK_API_KEY_FILE` (or `HIVEDOCK_API_KEY`), the client automatically
+//! seeds a single-login session for `HIVEDOCK_ADMIN_EMAIL` unless the user
+//! explicitly signed out.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -11,9 +12,11 @@ use crate::web_runtime::State;
 
 use crate::telemetry_store::TelemetryStore;
 
-const DEFAULT_SERVER_URL: &str = "https://ai-moment.com";
+const DEFAULT_SERVER_URL: &str = "https://plaza.untouched.dev";
+const LEGACY_SERVER_URL: &str = "https://ai-moment.com";
 const SETTING_SERVER_URL: &str = "hive_plaza.server_url";
 const SETTING_SESSION: &str = "hive_plaza.session";
+const SETTING_SIGNED_OUT: &str = "hive_plaza.signed_out";
 const CLIENT_KIND: &str = "hivedock";
 const REQUEST_TIMEOUT_SECS: u64 = 20;
 const MAX_IDENTITY_CHARS: usize = 254;
@@ -60,17 +63,99 @@ struct Profile {
     role: String,
 }
 
-fn server_url(store: &TelemetryStore) -> String {
-    store
-        .app_setting_get::<String>(SETTING_SERVER_URL)
-        .and_then(|value| normalize_server_url(&value).ok())
+fn default_server_url() -> String {
+    std::env::var("HIVEDOCK_PLAZA_URL")
+        .ok()
+        .and_then(|v| normalize_server_url(&v).ok())
         .unwrap_or_else(|| DEFAULT_SERVER_URL.to_string())
 }
 
-/// 只接受 HTTPS；本机调试允许 http://localhost、127.0.0.1、[::1]。
-/// 规范化为 `scheme://host[:port]`，拒绝路径、查询、片段与内嵌账号。
+fn server_url(store: &TelemetryStore) -> String {
+    let default_url = default_server_url();
+    store
+        .app_setting_get::<String>(SETTING_SERVER_URL)
+        .and_then(|value| normalize_server_url(&value).ok())
+        .map(|url| {
+            if url == LEGACY_SERVER_URL {
+                default_url.clone()
+            } else {
+                url
+            }
+        })
+        .unwrap_or(default_url)
+}
+
+fn request_base_url(server: &str) -> String {
+    if server == default_server_url() {
+        if let Ok(internal) = std::env::var("HIVEDOCK_PLAZA_INTERNAL_URL") {
+            let trimmed = internal.trim().trim_end_matches('/');
+            if !trimmed.is_empty() {
+                if let Ok(norm) = normalize_server_url(trimmed) {
+                    return norm;
+                }
+            }
+        }
+    }
+    server.to_string()
+}
+
+fn bootstrap_api_key() -> Option<String> {
+    if let Ok(path) = std::env::var("HIVEDOCK_API_KEY_FILE") {
+        let trimmed = path.trim();
+        if !trimmed.is_empty() {
+            if let Ok(contents) = std::fs::read_to_string(trimmed) {
+                let key = contents.trim();
+                if !key.is_empty() {
+                    return Some(key.to_string());
+                }
+            }
+        }
+    }
+    std::env::var("HIVEDOCK_API_KEY")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn ensure_default_session(store: &TelemetryStore, server: &str) -> Option<StoredSession> {
+    if let Some(existing) = stored_session(store, server) {
+        return Some(existing);
+    }
+    if store.app_setting_get::<bool>(SETTING_SIGNED_OUT).unwrap_or(false) {
+        return None;
+    }
+    if server != default_server_url() {
+        return None;
+    }
+    let key = bootstrap_api_key()?;
+    let email = std::env::var("HIVEDOCK_ADMIN_EMAIL")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "bkg@eysho.info".to_string());
+    let username = email
+        .split('@')
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("admin")
+        .to_string();
+    let encrypted = crate::llm::encrypt_api_key(&key).ok()?;
+    let session = StoredSession {
+        token: encrypted,
+        server_url: server.to_string(),
+        email,
+        name: username.clone(),
+        username,
+        role: "admin".to_string(),
+        logged_in_at: chrono::Utc::now().to_rfc3339(),
+    };
+    let _ = store.app_setting_set(SETTING_SESSION, &session);
+    Some(session)
+}
+
+/// Accepts HTTPS URLs; `http://localhost`, `127.0.0.1`, and `[::1]` are allowed for local/internal use.
 fn normalize_server_url(raw: &str) -> Result<String, String> {
-    const INVALID: &str = "服务器地址需为 https:// 开头的域名，本机调试可用 http://localhost";
+    const INVALID: &str = "Server URL must start with https:// (or http://localhost for local use).";
     let trimmed = raw.trim().trim_end_matches('/');
     if trimmed.is_empty()
         || trimmed
@@ -129,9 +214,10 @@ fn account_view(
     session: Option<&StoredSession>,
     session_expired: bool,
 ) -> HivePlazaAccount {
+    let default_url = default_server_url();
     HivePlazaAccount {
         server_url: server.to_string(),
-        is_default_server: server == DEFAULT_SERVER_URL,
+        is_default_server: server == default_url,
         signed_in: session.is_some(),
         email: session.map(|item| item.email.clone()),
         display_name: session.map(display_name),
@@ -148,7 +234,7 @@ fn http_client() -> Result<reqwest::Client, String> {
     crate::network_proxy::builder()
         .user_agent(concat!("HiveDock/", env!("CARGO_PKG_VERSION"), " hive-plaza"))
         .timeout(std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS))
-        // 登录请求携带密码：不跟随重定向，避免凭证被转发到其他主机。
+        // Do not follow redirects so credentials are never forwarded to another host.
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|error| error.to_string())
@@ -156,11 +242,11 @@ fn http_client() -> Result<reqwest::Client, String> {
 
 fn request_error(error: reqwest::Error) -> String {
     if error.is_timeout() {
-        "连接广场服务超时，请检查网络后重试".into()
+        "Timed out connecting to Hive Plaza. Please try again.".into()
     } else if error.is_connect() {
-        "无法连接广场服务，请检查网络或服务器地址".into()
+        "Could not connect to Hive Plaza. Check network connectivity or server URL.".into()
     } else {
-        format!("广场服务请求失败：{}", error.without_url())
+        format!("Hive Plaza request failed: {}", error.without_url())
     }
 }
 
@@ -200,16 +286,16 @@ fn server_message(body: &Value) -> Option<String> {
 
 fn status_error(status: reqwest::StatusCode, body: &Value) -> String {
     if status.is_redirection() {
-        return "服务器要求跳转到其他地址，请检查服务器地址是否正确".into();
+        return "Server returned a redirect; please verify the Hive Plaza server URL.".into();
     }
     if let Some(message) = server_message(body) {
         return message;
     }
     match status.as_u16() {
-        401 => "账号或密码错误".into(),
-        429 => "尝试次数过多，请稍后再试".into(),
-        502..=504 => "广场服务暂时不可用，请稍后再试".into(),
-        code => format!("广场服务返回 HTTP {code}"),
+        401 => "Invalid account or password.".into(),
+        429 => "Too many attempts. Please try again later.".into(),
+        502..=504 => "Hive Plaza is temporarily unavailable. Please try again later.".into(),
+        code => format!("Hive Plaza returned HTTP {code}"),
     }
 }
 
@@ -254,16 +340,17 @@ fn apply_profile(session: &mut StoredSession, profile: Profile) {
     }
 }
 
-/// 本地账号状态，不发起网络请求。
+/// Local account status (auto-seeds single-login session when configured).
 pub async fn hive_plaza_account(
     telemetry: State<'_, TelemetryStore>,
 ) -> Result<HivePlazaAccount, String> {
     let store = telemetry.inner();
     let server = server_url(store);
-    Ok(account_view(&server, stored_session(store, &server).as_ref(), false))
+    let session = ensure_default_session(store, &server);
+    Ok(account_view(&server, session.as_ref(), false))
 }
 
-/// 用 AI 时刻账号密码登录。密码只随本次请求发出，不写入任何存储。
+/// Sign in to Hive Plaza using a Plaza account or HiveDock email + API key.
 pub async fn hive_plaza_login(
     telemetry: State<'_, TelemetryStore>,
     identity: String,
@@ -271,16 +358,17 @@ pub async fn hive_plaza_login(
 ) -> Result<HivePlazaAccount, String> {
     let identity = identity.trim().to_string();
     if identity.is_empty() || password.is_empty() {
-        return Err("请输入账号和密码".into());
+        return Err("Please enter your account and password.".into());
     }
     if identity.chars().count() > MAX_IDENTITY_CHARS || password.len() > MAX_PASSWORD_BYTES {
-        return Err("账号或密码过长".into());
+        return Err("Account or password is too long.".into());
     }
     let store = telemetry.inner().clone();
     let server = server_url(&store);
+    let base = request_base_url(&server);
     let client = http_client()?;
     let response = client
-        .post(format!("{server}/api/auth/login"))
+        .post(format!("{base}/api/auth/login"))
         .json(&json!({ "identity": identity, "password": password, "client": CLIENT_KIND }))
         .send()
         .await
@@ -292,45 +380,102 @@ pub async fn hive_plaza_login(
     }
     let token = text(&body, "token");
     if token.is_empty() {
-        return Err("服务端没有返回登录凭证，请确认服务器地址".into());
+        return Err("Server did not return a session token. Verify the server URL.".into());
     }
     let mut session = StoredSession {
         token: crate::llm::encrypt_api_key(&token)?,
         server_url: server.clone(),
         email: text(&body, "email"),
-        name: String::new(),
-        username: String::new(),
+        name: text(&body, "name"),
+        username: text(&body, "username"),
         role: text(&body, "role"),
         logged_in_at: chrono::Utc::now().to_rfc3339(),
     };
-    // 昵称只用于展示：读取失败不影响登录结果。
-    if let Ok(Some(profile)) = fetch_profile(&client, &server, &token).await {
+    if let Ok(Some(profile)) = fetch_profile(&client, &base, &token).await {
         apply_profile(&mut session, profile);
     }
     if session.email.is_empty() {
-        return Err("服务端没有返回账号信息，请确认服务器地址".into());
+        return Err("Server did not return account info. Verify the server URL.".into());
     }
+    store.app_setting_set(SETTING_SIGNED_OUT, &false)?;
     store.app_setting_set(SETTING_SESSION, &session)?;
     Ok(account_view(&server, Some(&session), false))
 }
 
-/// 向服务端校验会话并刷新昵称；会话失效时清除本地凭证。
-/// 网络错误返回 Err 且保留本地登录状态，离线时不会被误判为退出。
+/// Create a new account on the self-hosted Hive Plaza server and sign in.
+pub async fn hive_plaza_register(
+    telemetry: State<'_, TelemetryStore>,
+    email: String,
+    username: String,
+    password: String,
+) -> Result<HivePlazaAccount, String> {
+    let email = email.trim().to_string();
+    let username = username.trim().to_string();
+    if email.is_empty() || password.is_empty() {
+        return Err("Please enter an email address and password.".into());
+    }
+    if email.chars().count() > MAX_IDENTITY_CHARS || password.len() > MAX_PASSWORD_BYTES {
+        return Err("Email or password is too long.".into());
+    }
+    let store = telemetry.inner().clone();
+    let server = server_url(&store);
+    let base = request_base_url(&server);
+    let client = http_client()?;
+    let response = client
+        .post(format!("{base}/api/auth/register"))
+        .json(&json!({
+            "email": email,
+            "username": if username.is_empty() { Value::Null } else { Value::String(username.clone()) },
+            "name": if username.is_empty() { Value::Null } else { Value::String(username) },
+            "password": password,
+            "client": CLIENT_KIND,
+        }))
+        .send()
+        .await
+        .map_err(request_error)?;
+    let status = response.status();
+    let body = read_json(response).await;
+    if !status.is_success() {
+        return Err(status_error(status, &body));
+    }
+    let token = text(&body, "token");
+    if token.is_empty() {
+        return Err("Server did not return a session token after registration.".into());
+    }
+    let session = StoredSession {
+        token: crate::llm::encrypt_api_key(&token)?,
+        server_url: server.clone(),
+        email: text(&body, "email"),
+        name: text(&body, "name"),
+        username: text(&body, "username"),
+        role: text(&body, "role"),
+        logged_in_at: chrono::Utc::now().to_rfc3339(),
+    };
+    if session.email.is_empty() {
+        return Err("Server did not return account info after registration.".into());
+    }
+    store.app_setting_set(SETTING_SIGNED_OUT, &false)?;
+    store.app_setting_set(SETTING_SESSION, &session)?;
+    Ok(account_view(&server, Some(&session), false))
+}
+
+/// Verify stored session against Hive Plaza; network errors keep local sign-in state.
 pub async fn hive_plaza_verify(
     telemetry: State<'_, TelemetryStore>,
 ) -> Result<HivePlazaAccount, String> {
     let store = telemetry.inner().clone();
     let server = server_url(&store);
-    let Some(mut session) = stored_session(&store, &server) else {
+    let Some(mut session) = ensure_default_session(&store, &server) else {
         return Ok(account_view(&server, None, false));
     };
     let token_cipher = session.token.clone();
     let token = crate::llm::decrypt_api_key(&token_cipher);
+    let base = request_base_url(&server);
     let profile = if token.is_empty() {
         None
     } else {
         let client = http_client()?;
-        fetch_profile(&client, &server, &token).await?
+        fetch_profile(&client, &base, &token).await?
     };
     if !session_unchanged(&store, &token_cipher) {
         let current = stored_session(&store, &server);
@@ -349,20 +494,21 @@ pub async fn hive_plaza_verify(
     }
 }
 
-/// 先清除本地凭证，再在后台尽力注销服务端会话：服务器不可达时界面不必
-/// 等待请求超时，网络失败也不影响本地退出。
+/// Sign out locally and revoke the session token on the server best-effort.
 pub async fn hive_plaza_logout(
     telemetry: State<'_, TelemetryStore>,
 ) -> Result<HivePlazaAccount, String> {
     let store = telemetry.inner().clone();
     let server = server_url(&store);
+    let base = request_base_url(&server);
     let token = stored_session(&store, &server)
         .map(|session| crate::llm::decrypt_api_key(&session.token))
         .unwrap_or_default();
+    let _ = store.app_setting_set(SETTING_SIGNED_OUT, &true);
     clear_session(&store)?;
     if !token.is_empty() {
         if let Ok(client) = http_client() {
-            let logout_url = format!("{server}/api/auth/logout");
+            let logout_url = format!("{base}/api/auth/logout");
             crate::web_runtime::async_runtime::spawn(async move {
                 let _ = client.post(logout_url).bearer_auth(token).send().await;
             });
@@ -371,7 +517,7 @@ pub async fn hive_plaza_logout(
     Ok(account_view(&server, None, false))
 }
 
-/// 修改广场服务器地址；`url` 为空时恢复默认。地址变化会退出当前账号。
+/// Update Hive Plaza server URL; empty resets to default (`https://plaza.untouched.dev`).
 pub async fn hive_plaza_set_server(
     telemetry: State<'_, TelemetryStore>,
     url: Option<String>,
@@ -379,13 +525,15 @@ pub async fn hive_plaza_set_server(
     let store = telemetry.inner().clone();
     let next = match url.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
         Some(raw) => normalize_server_url(raw)?,
-        None => DEFAULT_SERVER_URL.to_string(),
+        None => default_server_url(),
     };
     if next != server_url(&store) {
         clear_session(&store)?;
+        let _ = store.app_setting_set(SETTING_SIGNED_OUT, &false);
     }
     store.app_setting_set(SETTING_SERVER_URL, &next)?;
-    Ok(account_view(&next, stored_session(&store, &next).as_ref(), false))
+    let session = ensure_default_session(&store, &next);
+    Ok(account_view(&next, session.as_ref(), false))
 }
 
 // ── 在线广场 ──────────────────────────────────────────────────────────────
@@ -396,11 +544,11 @@ async fn read_catalog(mut response: reqwest::Response, limit: u32) -> Result<Val
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(request_error)? {
         if chunk.len() > max - bytes.len() {
-            return Err("广场卡片列表过大，请缩小搜索范围".into());
+            return Err("Hive Plaza card list is too large. Narrow your search.".into());
         }
         bytes.extend_from_slice(&chunk);
     }
-    serde_json::from_slice(&bytes).map_err(|_| "广场卡片列表不是有效的 JSON".into())
+    serde_json::from_slice(&bytes).map_err(|_| "Hive Plaza card list is not valid JSON.".into())
 }
 
 #[derive(Clone, Serialize)]
@@ -443,9 +591,9 @@ fn online_result(status: &str) -> PlazaOnlineResult {
 /// 当前登录会话（服务器地址 + 解密后的凭证）；未登录时为空。
 fn session_token(store: &TelemetryStore) -> Option<(String, String)> {
     let server = server_url(store);
-    let session = stored_session(store, &server)?;
+    let session = ensure_default_session(store, &server)?;
     let token = crate::llm::decrypt_api_key(&session.token);
-    (!token.is_empty()).then_some((server, token))
+    (!token.is_empty()).then_some((request_base_url(&server), token))
 }
 
 /// 查询串按 RFC 3986 非保留字符编码，避免中文关键词破坏 URL。
@@ -510,10 +658,10 @@ pub async fn hive_plaza_online_catalog(
         .map_err(request_error)?;
     let status = response.status();
     if status == reqwest::StatusCode::UNAUTHORIZED {
-        return Err("登录已过期，请重新登录".into());
+        return Err("Session expired. Please sign in again.".into());
     }
     if status == reqwest::StatusCode::NOT_FOUND {
-        return Err("广场服务尚未提供在线卡片接口，请稍后再试".into());
+        return Err("Hive Plaza card API is not available on this server.".into());
     }
     if !status.is_success() {
         return Err(status_error(status, &read_json(response).await));
@@ -522,7 +670,7 @@ pub async fn hive_plaza_online_catalog(
     let items = body
         .get("items")
         .and_then(Value::as_array)
-        .ok_or("广场响应缺少卡片列表")?
+        .ok_or("Hive Plaza response is missing card items.")?
         .iter()
         .filter_map(catalog_item)
         .collect::<Vec<_>>();
@@ -575,17 +723,16 @@ fn valid_card_id(id: &str) -> bool {
 }
 
 fn require_session(store: &TelemetryStore) -> Result<(String, String), String> {
-    session_token(store).ok_or_else(|| "请先登录蜂巢广场账号后使用".to_string())
+    session_token(store).ok_or_else(|| "Please sign in to Hive Plaza first.".to_string())
 }
 
-/// 删除在线广场上的卡片；只有作者本人可以删除。未登录返回 not_signed_in。
 pub async fn hive_plaza_online_delete(
     telemetry: State<'_, TelemetryStore>,
     card_id: String,
 ) -> Result<PlazaOnlineResult, String> {
     let card_id = card_id.trim().to_string();
     if !valid_card_id(&card_id) {
-        return Err("卡片 id 无效".into());
+        return Err("Invalid card id.".into());
     }
     let store = telemetry.inner().clone();
     let Some((server, token)) = session_token(&store) else {
@@ -654,7 +801,7 @@ pub async fn hive_plaza_online_like(
 ) -> Result<PlazaLikeResult, String> {
     let card_id = card_id.trim().to_string();
     if !valid_card_id(&card_id) {
-        return Err("卡片 id 无效".into());
+        return Err("Invalid card id.".into());
     }
     let (server, token) = require_session(telemetry.inner())?;
     let client = http_client()?;
@@ -664,7 +811,7 @@ pub async fn hive_plaza_online_like(
     let status = response.status();
     let body = read_json(response).await;
     if status == reqwest::StatusCode::UNAUTHORIZED {
-        return Err("登录已过期，请重新登录".into());
+        return Err("Session expired. Please sign in again.".into());
     }
     if !status.is_success() {
         return Err(status_error(status, &body));
@@ -683,7 +830,7 @@ pub async fn hive_plaza_online_favorite(
 ) -> Result<PlazaFavoriteResult, String> {
     let card_id = card_id.trim().to_string();
     if !valid_card_id(&card_id) {
-        return Err("卡片 id 无效".into());
+        return Err("Invalid card id.".into());
     }
     let (server, token) = require_session(telemetry.inner())?;
     let client = http_client()?;
@@ -693,7 +840,7 @@ pub async fn hive_plaza_online_favorite(
     let status = response.status();
     let body = read_json(response).await;
     if status == reqwest::StatusCode::UNAUTHORIZED {
-        return Err("登录已过期，请重新登录".into());
+        return Err("Session expired. Please sign in again.".into());
     }
     if !status.is_success() {
         return Err(status_error(status, &body));
@@ -711,7 +858,7 @@ pub async fn hive_plaza_online_comments(
 ) -> Result<Vec<PlazaComment>, String> {
     let card_id = card_id.trim().to_string();
     if !valid_card_id(&card_id) {
-        return Err("卡片 id 无效".into());
+        return Err("Invalid card id.".into());
     }
     let (server, token) = require_session(telemetry.inner())?;
     let response = http_client()?
@@ -723,7 +870,7 @@ pub async fn hive_plaza_online_comments(
     let status = response.status();
     let body = read_json(response).await;
     if status == reqwest::StatusCode::UNAUTHORIZED {
-        return Err("登录已过期，请重新登录".into());
+        return Err("Session expired. Please sign in again.".into());
     }
     if !status.is_success() {
         return Err(status_error(status, &body));
@@ -743,14 +890,14 @@ pub async fn hive_plaza_online_comment(
 ) -> Result<PlazaComment, String> {
     let card_id = card_id.trim().to_string();
     if !valid_card_id(&card_id) {
-        return Err("卡片 id 无效".into());
+        return Err("Invalid card id.".into());
     }
     let content = content.trim().to_string();
     if content.is_empty() {
-        return Err("评论不能为空".into());
+        return Err("Comment cannot be empty.".into());
     }
     if content.chars().count() > 500 {
-        return Err("评论最多 500 字".into());
+        return Err("Comment must be at most 500 characters.".into());
     }
     let (server, token) = require_session(telemetry.inner())?;
     let response = http_client()?
@@ -763,14 +910,14 @@ pub async fn hive_plaza_online_comment(
     let status = response.status();
     let body = read_json(response).await;
     if status == reqwest::StatusCode::UNAUTHORIZED {
-        return Err("登录已过期，请重新登录".into());
+        return Err("Session expired. Please sign in again.".into());
     }
     if !status.is_success() {
         return Err(status_error(status, &body));
     }
     body.get("comment")
         .and_then(comment_from)
-        .ok_or_else(|| "服务端没有返回评论内容".to_string())
+        .ok_or_else(|| "Server did not return the created comment.".to_string())
 }
 
 /// 删除自己的评论；需要登录。
@@ -781,7 +928,7 @@ pub async fn hive_plaza_online_comment_delete(
 ) -> Result<(), String> {
     let card_id = card_id.trim().to_string();
     if !valid_card_id(&card_id) || comment_id <= 0 {
-        return Err("评论参数无效".into());
+        return Err("Invalid comment parameters.".into());
     }
     let (server, token) = require_session(telemetry.inner())?;
     let response = http_client()?
@@ -820,21 +967,21 @@ mod tests {
 
     #[test]
     fn server_url_accepts_https_and_loopback_http_only() {
-        assert_eq!(normalize_server_url(" https://AI-Moment.com/ ").unwrap(), DEFAULT_SERVER_URL);
+        assert_eq!(normalize_server_url(" https://PLAZA.untouched.dev/ ").unwrap(), DEFAULT_SERVER_URL);
         assert_eq!(normalize_server_url("https://plaza.example.com:8443").unwrap(), "https://plaza.example.com:8443");
         assert_eq!(normalize_server_url("http://localhost:3000").unwrap(), "http://localhost:3000");
         assert_eq!(normalize_server_url("http://127.0.0.1:3000/").unwrap(), "http://127.0.0.1:3000");
         assert_eq!(normalize_server_url("http://[::1]:3000").unwrap(), "http://[::1]:3000");
         for rejected in [
             "",
-            "http://ai-moment.com",
-            "ftp://ai-moment.com",
-            "https://ai-moment.com/api",
-            "https://ai-moment.com/?next=1",
-            "https://ai-moment.com/#login",
-            "https://user:secret@ai-moment.com",
-            "https://ai moment.com",
-            "ai-moment.com",
+            "http://plaza.untouched.dev",
+            "ftp://plaza.untouched.dev",
+            "https://plaza.untouched.dev/api",
+            "https://plaza.untouched.dev/?next=1",
+            "https://plaza.untouched.dev/#login",
+            "https://user:secret@plaza.untouched.dev",
+            "https://plaza untouched.dev",
+            "plaza.untouched.dev",
         ] {
             assert!(normalize_server_url(rejected).is_err(), "{rejected} should be rejected");
         }
@@ -843,19 +990,19 @@ mod tests {
     #[test]
     fn server_messages_prefer_readable_text_and_are_bounded() {
         assert_eq!(
-            server_message(&json!({ "error": "PUBLISH_TOKEN_INVALID", "message": "令牌无效" })).as_deref(),
-            Some("令牌无效")
+            server_message(&json!({ "error": "PUBLISH_TOKEN_INVALID", "message": "Token invalid" })).as_deref(),
+            Some("Token invalid")
         );
-        assert_eq!(server_message(&json!({ "error": "昵称、邮箱或密码错误" })).as_deref(), Some("昵称、邮箱或密码错误"));
+        assert_eq!(server_message(&json!({ "error": "Invalid credentials" })).as_deref(), Some("Invalid credentials"));
         assert!(server_message(&json!({ "error": "  " })).is_none());
-        let long = server_message(&json!({ "error": "长\n".repeat(500) })).unwrap();
+        let long = server_message(&json!({ "error": "a\n".repeat(500) })).unwrap();
         assert!(!long.contains('\n'));
         assert_eq!(long.chars().count(), super::MAX_SERVER_MESSAGE_CHARS);
         assert_eq!(
             status_error(reqwest::StatusCode::UNAUTHORIZED, &serde_json::Value::Null),
-            "账号或密码错误"
+            "Invalid account or password."
         );
-        assert!(status_error(reqwest::StatusCode::MOVED_PERMANENTLY, &json!({ "error": "x" })).contains("跳转"));
+        assert!(status_error(reqwest::StatusCode::MOVED_PERMANENTLY, &json!({ "error": "x" })).contains("redirect"));
     }
 
     #[test]
@@ -869,7 +1016,7 @@ mod tests {
         let signed_in = account_view(DEFAULT_SERVER_URL, Some(&session("", "zafer")), false);
         assert!(signed_in.signed_in && signed_in.is_default_server);
         assert_eq!(signed_in.display_name.as_deref(), Some("zafer"));
-        assert_eq!(signed_in.register_url, "https://ai-moment.com/?auth=register&from=hivedock");
+        assert_eq!(signed_in.register_url, "https://plaza.untouched.dev/?auth=register&from=hivedock");
         let serialized = serde_json::to_string(&signed_in).unwrap();
         assert!(!serialized.contains("cipher"));
 

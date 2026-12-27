@@ -1,25 +1,22 @@
-//! Native Rust Hot-Load Plugin System for HiveDock.
+//! Isolated Plugin Registry & Safe Reload (Masterplan v2 §2.12 & §6.3).
 //!
-//! Absorbs the hot-reloadable runner/plugin architecture:
-//! - Discovers & hot-reloads plugins from `<config_root>/plugins/<id>/plugin.json`
-//!   without restarting HiveDock.
-//! - Supports `http` (webhook/service), `command` (CLI runner), and `mcp` plugin kinds.
-//! - Tracks live state (`loaded`, `disabled`, `error`), reload count, and execution history.
-//! - Emits `hotplug-updated` SSE events on load/reload/invoke.
+//! Security rules:
+//! - NEVER loads native dynamic libraries (`dlopen`) into the API process.
+//! - Plugins are validated manifests (`version`, `entrypoint`, `capabilities`,
+//!   SHA-256 integrity hash) executed exclusively as isolated subprocesses
+//!   (with stripped secrets via `sandbox::run_isolated_command`), HTTP, or MCP.
+//! - Registry state is persisted in Agora PG (`hd_plugins`) when connected.
 
+use crate::agora::{AgoraHub, PgInt};
+use crate::auth::sha256_hex;
+use crate::sandbox;
 use crate::web_runtime::{AppHandle, Emitter};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
-
-const UPDATED_EVENT: &str = "hotplug-updated";
-const MAX_OUTPUT_CHARS: usize = 4000;
-
-static PLUGIN_STATE: OnceLock<Mutex<PluginRegistry>> = OnceLock::new();
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PluginManifest {
@@ -27,241 +24,213 @@ pub struct PluginManifest {
     pub name: String,
     #[serde(default = "default_version")]
     pub version: String,
-    #[serde(default)]
-    pub description: String,
-    #[serde(default = "default_kind")]
     pub kind: String, // "command" | "http" | "mcp"
     pub entrypoint: String,
     #[serde(default)]
     pub args: Vec<String>,
     #[serde(default)]
-    pub env: HashMap<String, String>,
+    pub capabilities: Vec<String>,
+    #[serde(default)]
+    pub description: String,
     #[serde(default = "default_true")]
     pub enabled: bool,
 }
 
-fn default_version() -> String { "0.1.0".into() }
-fn default_kind() -> String { "command".into() }
-fn default_true() -> bool { true }
+fn default_version() -> String {
+    "0.1.0".into()
+}
+fn default_true() -> bool {
+    true
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct LoadedPlugin {
+pub struct PluginRecord {
     pub manifest: PluginManifest,
-    pub status: String, // "loaded" | "disabled" | "error"
-    pub path: String,
-    pub reload_count: u64,
-    pub loaded_at: String,
-    pub last_error: Option<String>,
+    pub manifest_sha256: String,
+    pub reloads: u64,
+    pub status: String,
+    pub last_loaded_at: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PluginInvokeResult {
-    pub plugin_id: String,
+    pub id: String,
     pub ok: bool,
-    pub exit_code: i32,
     pub output: String,
-    pub duration_ms: u128,
 }
 
-#[derive(Default)]
-struct PluginRegistry {
-    plugins: HashMap<String, LoadedPlugin>,
+static REGISTRY: OnceLock<Mutex<HashMap<String, PluginRecord>>> = OnceLock::new();
+
+fn registry() -> &'static Mutex<HashMap<String, PluginRecord>> {
+    REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn registry() -> &'static Mutex<PluginRegistry> {
-    PLUGIN_STATE.get_or_init(|| Mutex::new(PluginRegistry::default()))
+fn plugins_dir() -> Result<PathBuf, String> {
+    let dir = crate::app_paths::config_root()?.join("plugins");
+    fs::create_dir_all(&dir).map_err(|e| format!("create plugins dir: {e}"))?;
+    Ok(dir)
 }
 
-fn plugins_root() -> Result<PathBuf, String> {
-    Ok(crate::app_paths::config_root()?.join("plugins"))
-}
-
-fn scan_plugins_dir(root: &Path, reg: &mut PluginRegistry) -> Result<Vec<LoadedPlugin>, String> {
-    fs::create_dir_all(root).map_err(|e| format!("create plugins dir: {e}"))?;
-    let mut seen = Vec::new();
-    let entries = fs::read_dir(root).map_err(|e| format!("read plugins dir: {e}"))?;
-    for entry in entries.flatten() {
-        let dir = entry.path();
-        if !dir.is_dir() {
-            continue;
-        }
-        let manifest_path = dir.join("plugin.json");
-        if !manifest_path.is_file() {
-            continue;
-        }
-        let dir_name = entry.file_name().to_string_lossy().to_string();
-        let prev_count = reg.plugins.get(&dir_name).map(|p| p.reload_count).unwrap_or(0);
-        let loaded = match fs::read_to_string(&manifest_path)
-            .map_err(|e| e.to_string())
-            .and_then(|raw| serde_json::from_str::<PluginManifest>(&raw).map_err(|e| e.to_string()))
-        {
-            Ok(m) => {
-                let status = if m.enabled { "loaded" } else { "disabled" }.to_string();
-                LoadedPlugin {
-                    manifest: m,
-                    status,
-                    path: dir.to_string_lossy().to_string(),
-                    reload_count: prev_count + 1,
-                    loaded_at: Utc::now().to_rfc3339(),
-                    last_error: None,
-                }
-            }
-            Err(err) => LoadedPlugin {
-                manifest: PluginManifest {
-                    id: dir_name.clone(),
-                    name: dir_name.clone(),
-                    version: "0.0.0".into(),
-                    description: String::new(),
-                    kind: "command".into(),
-                    entrypoint: String::new(),
-                    args: vec![],
-                    env: HashMap::new(),
-                    enabled: false,
-                },
-                status: "error".into(),
-                path: dir.to_string_lossy().to_string(),
-                reload_count: prev_count + 1,
-                loaded_at: Utc::now().to_rfc3339(),
-                last_error: Some(err),
-            },
-        };
-        seen.push(loaded.manifest.id.clone());
-        reg.plugins.insert(loaded.manifest.id.clone(), loaded);
-    }
-    reg.plugins.retain(|k, _| seen.contains(k));
-    let mut out: Vec<LoadedPlugin> = reg.plugins.values().cloned().collect();
-    out.sort_by(|a, b| a.manifest.id.cmp(&b.manifest.id));
-    Ok(out)
-}
-
-pub fn hotplug_list() -> Result<Vec<LoadedPlugin>, String> {
-    let root = plugins_root()?;
-    let mut reg = registry().lock().map_err(|_| "hotplug lock poisoned".to_string())?;
-    if reg.plugins.is_empty() {
-        return scan_plugins_dir(&root, &mut reg);
-    }
-    let mut out: Vec<LoadedPlugin> = reg.plugins.values().cloned().collect();
-    out.sort_by(|a, b| a.manifest.id.cmp(&b.manifest.id));
-    Ok(out)
-}
-
-pub fn hotplug_reload_all(app: AppHandle) -> Result<Vec<LoadedPlugin>, String> {
-    let root = plugins_root()?;
-    let out = {
-        let mut reg = registry().lock().map_err(|_| "hotplug lock poisoned".to_string())?;
-        scan_plugins_dir(&root, &mut reg)?
-    };
-    let _ = app.emit(UPDATED_EVENT, ());
-    Ok(out)
-}
-
-pub fn hotplug_upsert(app: AppHandle, manifest: PluginManifest) -> Result<LoadedPlugin, String> {
-    let id = manifest.id.trim();
-    if id.is_empty() || id.contains('/') || id.contains('\\') || id.contains("..") {
+fn validate_manifest(m: &PluginManifest) -> Result<(), String> {
+    if m.id.trim().is_empty() || m.id.contains('/') || m.id.contains("..") {
         return Err("Invalid plugin id".into());
     }
-    let dir = plugins_root()?.join(id);
-    fs::create_dir_all(&dir).map_err(|e| format!("create plugin dir: {e}"))?;
-    let json = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
-    fs::write(dir.join("plugin.json"), json).map_err(|e| format!("write plugin.json: {e}"))?;
-    let all = hotplug_reload_all(app)?;
-    all.into_iter()
-        .find(|p| p.manifest.id == id)
-        .ok_or_else(|| "Plugin missing after reload".to_string())
-}
-
-pub fn hotplug_delete(app: AppHandle, id: String) -> Result<(), String> {
-    let dir = plugins_root()?.join(id.trim());
-    if dir.is_dir() {
-        fs::remove_dir_all(&dir).map_err(|e| format!("remove plugin dir: {e}"))?;
+    if !matches!(m.kind.as_str(), "command" | "http" | "mcp") {
+        return Err(format!("Unsupported plugin kind '{}' (no native dlopen allowed)", m.kind));
     }
-    let _ = hotplug_reload_all(app)?;
+    if m.entrypoint.trim().is_empty() {
+        return Err("Plugin entrypoint is required".into());
+    }
+    if m.kind == "http" && !m.entrypoint.starts_with("http://") && !m.entrypoint.starts_with("https://") {
+        return Err("HTTP plugin entrypoint must start with http:// or https://".into());
+    }
     Ok(())
 }
 
+pub fn hotplug_reload(app: AppHandle) -> Result<Vec<PluginRecord>, String> {
+    let dir = plugins_dir()?;
+    let mut loaded = Vec::new();
+    let mut map = registry().lock().map_err(|_| "plugin registry lock".to_string())?;
+
+    if let Ok(entries) = fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let manifest_path = entry.path().join("plugin.json");
+            if !manifest_path.is_file() {
+                continue;
+            }
+            let Ok(raw) = fs::read_to_string(&manifest_path) else {
+                continue;
+            };
+            let Ok(manifest) = serde_json::from_str::<PluginManifest>(&raw) else {
+                continue;
+            };
+            if validate_manifest(&manifest).is_err() {
+                continue;
+            }
+            let hash = sha256_hex(&raw);
+            let reloads = map.get(&manifest.id).map(|p| p.reloads + 1).unwrap_or(1);
+            let now = Utc::now().to_rfc3339();
+            let rec = PluginRecord {
+                status: if manifest.enabled { "active" } else { "disabled" }.into(),
+                manifest_sha256: hash.clone(),
+                reloads,
+                last_loaded_at: now.clone(),
+                manifest: manifest.clone(),
+            };
+            if let Some(hub) = AgoraHub::try_global() {
+                let caps_json = serde_json::to_string(&manifest.capabilities).unwrap_or_else(|_| "[]".into());
+                let en = PgInt(if manifest.enabled { 1 } else { 0 });
+                let rel_i = PgInt(reloads as i64);
+                let _ = crate::agora::block_on_agora(hub.pg.execute(
+                    "INSERT INTO hd_plugins (id, name, version, kind, entrypoint, capabilities_json, manifest_sha256, enabled, reloads, status, updated_at)
+                     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+                     ON CONFLICT (id) DO UPDATE SET name=$2, version=$3, kind=$4, entrypoint=$5, capabilities_json=$6, manifest_sha256=$7, enabled=$8, reloads=$9, status=$10, updated_at=$11",
+                    &[&manifest.id, &manifest.name, &manifest.version, &manifest.kind, &manifest.entrypoint, &caps_json, &hash, &en, &rel_i, &rec.status, &now],
+                ));
+            }
+            map.insert(manifest.id.clone(), rec.clone());
+            loaded.push(rec);
+        }
+    }
+    drop(map);
+    let _ = app.emit("hotplug-updated", ());
+    Ok(loaded)
+}
+
+pub fn hotplug_reload_all(app: AppHandle) -> Result<Vec<PluginRecord>, String> {
+    hotplug_reload(app)
+}
+
+pub fn hotplug_upsert(app: AppHandle, manifest: PluginManifest) -> Result<PluginRecord, String> {
+    validate_manifest(&manifest)?;
+    let dir = plugins_dir()?.join(&manifest.id);
+    fs::create_dir_all(&dir).map_err(|e| format!("create plugin dir: {e}"))?;
+    let raw = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
+    fs::write(dir.join("plugin.json"), &raw).map_err(|e| format!("write plugin.json: {e}"))?;
+    let list = hotplug_reload(app)?;
+    list.into_iter()
+        .find(|p| p.manifest.id == manifest.id)
+        .ok_or_else(|| "Failed to load saved plugin".into())
+}
+
+pub fn hotplug_delete(app: AppHandle, id: String) -> Result<(), String> {
+    if id.trim().is_empty() || id.contains('/') || id.contains("..") {
+        return Err("Invalid plugin id".into());
+    }
+    let dir = plugins_dir()?.join(&id);
+    if dir.is_dir() {
+        let _ = fs::remove_dir_all(&dir);
+    }
+    if let Ok(mut map) = registry().lock() {
+        map.remove(&id);
+    }
+    if let Some(hub) = AgoraHub::try_global() {
+        let _ = crate::agora::block_on_agora(
+            hub.pg.execute("DELETE FROM hd_plugins WHERE id = $1", &[&id]),
+        );
+    }
+    let _ = app.emit("hotplug-updated", ());
+    Ok(())
+}
+
+pub fn hotplug_list() -> Result<Vec<PluginRecord>, String> {
+    let map = registry().lock().map_err(|_| "plugin registry lock".to_string())?;
+    Ok(map.values().cloned().collect())
+}
+
 pub async fn hotplug_invoke(
-    app: AppHandle,
+    _app: AppHandle,
     id: String,
     payload: Option<String>,
 ) -> Result<PluginInvokeResult, String> {
-    let plugin = {
-        let reg = registry().lock().map_err(|_| "hotplug lock poisoned".to_string())?;
-        reg.plugins
-            .get(&id)
-            .cloned()
-            .ok_or_else(|| format!("Plugin '{id}' not found"))?
-    };
-    if !plugin.manifest.enabled {
+    let rec = {
+        let map = registry().lock().map_err(|_| "plugin registry lock".to_string())?;
+        map.get(&id).cloned()
+    }
+    .ok_or_else(|| format!("Plugin '{id}' not found"))?;
+
+    if !rec.manifest.enabled {
         return Err(format!("Plugin '{id}' is disabled"));
     }
 
-    let started = std::time::Instant::now();
-    let res = if plugin.manifest.kind == "http" {
-        let client = crate::network_proxy::builder()
-            .timeout(std::time::Duration::from_secs(20))
-            .build()
-            .map_err(|e| e.to_string())?;
-        let resp = client
-            .post(&plugin.manifest.entrypoint)
-            .header("Content-Type", "application/json")
-            .body(payload.unwrap_or_else(|| "{}".into()))
-            .send()
-            .await
-            .map_err(|e| format!("HTTP plugin error: {e}"))?;
-        let ok = resp.status().is_success();
-        let code = resp.status().as_u16() as i32;
-        let text = resp.text().await.unwrap_or_default();
-        PluginInvokeResult {
-            plugin_id: id,
-            ok,
-            exit_code: code,
-            output: text.chars().take(MAX_OUTPUT_CHARS).collect(),
-            duration_ms: started.elapsed().as_millis(),
+    match rec.manifest.kind.as_str() {
+        "command" => {
+            let mut args = rec.manifest.args.clone();
+            if let Some(p) = payload.filter(|s| !s.is_empty()) {
+                args.push(p);
+            }
+            let cwd = plugins_dir()?.join(&rec.manifest.id);
+            let work = if cwd.is_dir() { cwd } else { std::env::temp_dir() };
+            let res = sandbox::run_isolated_command(
+                &rec.manifest.entrypoint,
+                &args,
+                &work,
+                60,
+                &HashMap::new(),
+            )
+            .await?;
+            Ok(PluginInvokeResult {
+                id,
+                ok: res.exit_code == 0 && !res.timed_out,
+                output: if res.stdout_tail.is_empty() { res.stderr_tail } else { res.stdout_tail },
+            })
         }
-    } else {
-        let entry = plugin.manifest.entrypoint.clone();
-        let args = plugin.manifest.args.clone();
-        let env = plugin.manifest.env.clone();
-        let workdir = plugin.path.clone();
-        tokio::task::spawn_blocking(move || {
-            let mut cmd = Command::new(&entry);
-            cmd.args(&args).current_dir(&workdir);
-            for (k, v) in env {
-                cmd.env(k, v);
-            }
-            if let Some(p) = payload {
-                cmd.env("HIVEDOCK_PLUGIN_PAYLOAD", p);
-            }
-            match cmd.output() {
-                Ok(out) => {
-                    let code = out.status.code().unwrap_or(-1);
-                    let mut text = String::from_utf8_lossy(&out.stdout).to_string();
-                    let err = String::from_utf8_lossy(&out.stderr);
-                    if !err.is_empty() {
-                        if !text.is_empty() { text.push('\n'); }
-                        text.push_str(&err);
-                    }
-                    PluginInvokeResult {
-                        plugin_id: id,
-                        ok: code == 0,
-                        exit_code: code,
-                        output: text.chars().take(MAX_OUTPUT_CHARS).collect(),
-                        duration_ms: started.elapsed().as_millis(),
-                    }
-                }
-                Err(e) => PluginInvokeResult {
-                    plugin_id: id,
-                    ok: false,
-                    exit_code: -1,
-                    output: format!("Failed to spawn plugin: {e}"),
-                    duration_ms: started.elapsed().as_millis(),
-                },
-            }
-        })
-        .await
-        .map_err(|_| "Plugin task interrupted".to_string())?
-    };
-
-    let _ = app.emit(UPDATED_EVENT, ());
-    Ok(res)
+        "http" | "mcp" => {
+            let client = reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(30))
+                .build()
+                .map_err(|e| e.to_string())?;
+            let resp = client
+                .post(&rec.manifest.entrypoint)
+                .header("Content-Type", "application/json")
+                .body(payload.unwrap_or_else(|| "{}".into()))
+                .send()
+                .await
+                .map_err(|e| format!("plugin http error: {e}"))?;
+            let ok = resp.status().is_success();
+            let text = resp.text().await.unwrap_or_default();
+            Ok(PluginInvokeResult { id, ok, output: text })
+        }
+        other => Err(format!("Unsupported plugin kind '{other}'")),
+    }
 }

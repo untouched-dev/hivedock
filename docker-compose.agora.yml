@@ -1,0 +1,37 @@
+# Optional Agora-native production override for HiveDock (Masterplan v2).
+# Do NOT apply to production without completing docs/ROLLOUT-RUNBOOK-AGORA.md
+# and receiving separate rollout sign-off.
+#
+# Security guarantees:
+# - Zero Docker socket mounted inside the WebUI container.
+# - All credentials loaded via mounted secret files only.
+
+services:
+  hivedock:
+    environment:
+      HIVEDOCK_AGORA_PG_HOST: "agora-db"
+      HIVEDOCK_AGORA_PG_PORT: "18071"
+      HIVEDOCK_AGORA_PG_USER: "hivedock"
+      HIVEDOCK_AGORA_PG_DB: "hivedock"
+      HIVEDOCK_AGORA_PG_PASSWORD_FILE: "/run/secrets/hivedock_agora_pg_password"
+      HIVEDOCK_AGORA_S3_URL: "http://agora-db:18074"
+      HIVEDOCK_AGORA_S3_BUCKET: "hivedock"
+      HIVEDOCK_AGORA_S3_ACCESS_KEY: "hivedock"
+      HIVEDOCK_AGORA_S3_SECRET_KEY_FILE: "/run/secrets/hivedock_agora_s3_secret"
+    secrets:
+      - hivedock_api_key
+      - hivedock_agora_pg_password
+      - hivedock_agora_s3_secret
+    networks:
+      - bkg_net
+      - bkg-core
+
+secrets:
+  hivedock_agora_pg_password:
+    file: /srv/workspace/secrets/hivedock/agora_pg_password
+  hivedock_agora_s3_secret:
+    file: /srv/workspace/secrets/hivedock/agora_s3_secret
+
+networks:
+  bkg-core:
+    external: true

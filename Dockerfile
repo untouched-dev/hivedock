@@ -13,7 +13,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     pkg-config libssl-dev \
     && rm -rf /var/lib/apt/lists/*
 COPY src-tauri/ ./src-tauri/
-RUN cargo build --release --manifest-path src-tauri/Cargo.toml --bin hivedock
+RUN cargo build --release --manifest-path src-tauri/mcp-launcher/Cargo.toml \
+    && cargo build --release --manifest-path src-tauri/Cargo.toml --bin mcp-relay \
+    && cargo build --release --manifest-path src-tauri/Cargo.toml --bin hivedock
 
 # Stage 3: Minimal runtime image
 FROM debian:bookworm-slim
@@ -23,6 +25,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=rust-builder /app/src-tauri/target/release/hivedock /usr/local/bin/hivedock
+COPY --from=rust-builder /app/src-tauri/target/release/mcp-relay /usr/local/bin/mcp-relay
+COPY --from=rust-builder /app/src-tauri/mcp-launcher/target/release/mcp-launcher /usr/local/bin/mcp-launcher
+RUN chmod 0755 /usr/local/bin/hivedock /usr/local/bin/mcp-relay /usr/local/bin/mcp-launcher
 COPY --from=frontend-builder /app/frontend/dist /app/frontend/dist
 
 ENV HIVEDOCK_HOST=0.0.0.0 \

@@ -6,22 +6,89 @@
 //! `hippo` / `aoci` / `skillhub` services.
 
 use crate::aoci;
+use crate::auth::{self, Principal};
 use crate::code_graph;
 use crate::doctor;
 use crate::dolt_versioning;
+use crate::events;
 use crate::fleet_specs;
 use crate::hippo_engine;
 use crate::hotplug;
 use crate::knowledge_vault;
+use crate::llm;
+use crate::plaza_server;
+use crate::runner_engine;
 use crate::skillcorpus;
+use crate::webdav;
 use crate::workspace_board;
 use crate::web_runtime::AppHandle;
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
+use axum::Extension;
 use axum::Json;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::HashSet;
+use std::convert::Infallible;
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
+
+pub const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
+pub const MCP_SESSION_HEADER: &str = "mcp-session-id";
+
+fn mcp_sessions() -> &'static Mutex<HashSet<String>> {
+    static S: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    S.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn required_scope_for_tool(name: &str) -> &'static str {
+    match name {
+        "hub_context" | "skillcorpus_match" | "knowledge_preamble" | "code_graph_fras"
+        | "vault_log" | "hippo_recall" | "aoci_validate"
+        | "llm_providers_list" | "llm_models_list"
+        | "ws_pods_list" | "ws_pod_messages"
+        | "hippo_question_list" | "ws_approvals_list"
+        | "plaza_cards_list" | "runner_presets" | "webdav_status" => "mcp:read",
+        "knowledge_save" | "knowledge_import_agent_files" | "vault_commit" => "knowledge:write",
+        "code_graph_draft_memory" | "aoci_generate" => "code:write",
+        "hippo_remember" | "hippo_outcome" => "memory:write",
+        "ws_issue_create" | "ws_pod_post" | "ws_pod_create" | "ws_pod_claim"
+        | "hippo_question_post" | "hippo_question_resolve"
+        | "ws_approval_create" | "ws_approval_resolve"
+        | "fleet_task_upsert" => "workspace:write",
+        "fleet_spec_verify" | "fleet_task_run" | "hotplug_invoke" | "llm_chat" => "runner:exec",
+        "system_doctor" => "admin:read",
+        _ => "mcp:write",
+    }
+}
+
+fn default_llm_base_url() -> String {
+    std::env::var("HIVEDOCK_LLM_BASE_URL")
+        .ok()
+        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "https://gateway.untouched.dev/v1".to_string())
+}
+
+fn default_llm_api_key() -> String {
+    if let Ok(path) = std::env::var("HIVEDOCK_LLM_API_KEY_FILE") {
+        let trimmed = path.trim();
+        if !trimmed.is_empty() {
+            if let Ok(contents) = std::fs::read_to_string(trimmed) {
+                let key = contents.trim();
+                if !key.is_empty() {
+                    return key.to_string();
+                }
+            }
+        }
+    }
+    std::env::var("HIVEDOCK_LLM_API_KEY")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
+}
 
 #[derive(Clone, Deserialize)]
 pub struct HubContextRequest {
@@ -50,6 +117,9 @@ pub struct HubContextResponse {
     pub matched_skills_count: usize,
     pub aoci_fras: Option<String>,
     pub combined_markdown: String,
+    pub omitted_count: usize,
+    pub estimated_tokens: usize,
+    pub etag: String,
 }
 
 pub async fn build_hub_context(req: HubContextRequest) -> Result<HubContextResponse, String> {
@@ -83,6 +153,7 @@ pub async fn build_hub_context(req: HubContextRequest) -> Result<HubContextRespo
     };
 
     let mut combined = Vec::new();
+    let mut omitted_count = 0usize;
     if !preamble.markdown.trim().is_empty() {
         combined.push(preamble.markdown.clone());
     }
@@ -91,10 +162,17 @@ pub async fn build_hub_context(req: HubContextRequest) -> Result<HubContextRespo
     }
     if let Some(fras) = &aoci_fras {
         if !fras.trim().is_empty() {
+            if fras.chars().count() > 8000 {
+                omitted_count += 1;
+            }
             let capped: String = fras.chars().take(8000).collect();
             combined.push(format!("# AOCI FRAS Code Map\n\n```text\n{capped}\n```"));
         }
     }
+
+    let combined_markdown = combined.join("\n\n---\n\n");
+    let estimated_tokens = combined_markdown.len() / 4;
+    let etag = auth::sha256_hex(&combined_markdown);
 
     Ok(HubContextResponse {
         task: req.task,
@@ -102,7 +180,10 @@ pub async fn build_hub_context(req: HubContextRequest) -> Result<HubContextRespo
         matched_skills_markdown: skills.context_markdown,
         matched_skills_count: skills.matches.len(),
         aoci_fras,
-        combined_markdown: combined.join("\n\n---\n\n"),
+        combined_markdown,
+        omitted_count,
+        estimated_tokens,
+        etag,
     })
 }
 
@@ -126,7 +207,8 @@ pub async fn http_hub_health() -> Response {
                 "fleet_specs",
                 "runner_presets",
                 "hotplug",
-                "system_doctor"
+                "system_doctor",
+                "webdav"
             ]
         })),
     )
@@ -202,8 +284,7 @@ fn rpc_err(id: Value, code: i64, message: &str) -> Response {
 }
 
 fn mcp_tools_list() -> Value {
-    json!({
-        "tools": [
+    let mut tools: Vec<Value> = json!([
             {
                 "name": "hub_context",
                 "description": "Get unified pre-answer agent context (Knowledge Vault preamble + SkillCorpus task match + optional AOCI FRAS code map).",
@@ -464,31 +545,270 @@ fn mcp_tools_list() -> Value {
                 "description": "Run HiveDock system health diagnostics (DBs, Git, Auth, SMTP, Hotplug).",
                 "inputSchema": { "type": "object", "properties": {} }
             }
-        ]
-    })
+        ])
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    tools.extend(
+        json!([
+            {
+                "name": "llm_providers_list",
+                "description": "List configured LLM providers (including Manifest Gateway) without secrets.",
+                "inputSchema": { "type": "object", "properties": {} }
+            },
+            {
+                "name": "llm_models_list",
+                "description": "Fetch all available model IDs from the Manifest Gateway or a specified OpenAI-compatible provider.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "base_url": { "type": "string", "description": "Optional OpenAI-compatible /v1 base URL." },
+                        "provider_id": { "type": "string", "description": "Optional saved provider ID (default: manifest)." }
+                    }
+                }
+            },
+            {
+                "name": "llm_chat",
+                "description": "Run a chat completion through HiveDock's Manifest LLM Gateway (model defaults to 'auto').",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "prompt": { "type": "string" },
+                        "system": { "type": "string" },
+                        "model": { "type": "string", "default": "auto" }
+                    },
+                    "required": ["prompt"]
+                }
+            },
+            {
+                "name": "ws_pods_list",
+                "description": "List multiplayer Agent Pods (collaboration spaces).",
+                "inputSchema": { "type": "object", "properties": {} }
+            },
+            {
+                "name": "ws_pod_create",
+                "description": "Create a new multiplayer Agent Pod collaboration space.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string" },
+                        "topic": { "type": "string" },
+                        "members": { "type": "array", "items": { "type": "string" } }
+                    },
+                    "required": ["name"]
+                }
+            },
+            {
+                "name": "ws_pod_messages",
+                "description": "Read messages from an Agent Pod space.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "pod_id": { "type": "string", "default": "pod-general" },
+                        "since_id": { "type": "string" }
+                    },
+                    "required": ["pod_id"]
+                }
+            },
+            {
+                "name": "ws_pod_claim",
+                "description": "Atomically claim or release an Agent Pod message.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "message_id": { "type": "string" },
+                        "agent": { "type": ["string", "null"], "description": "Agent name to claim, or null to release." }
+                    },
+                    "required": ["message_id"]
+                }
+            },
+            {
+                "name": "hippo_question_list",
+                "description": "List questions from the live Question Board.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "status": { "type": "string", "default": "all" }
+                    }
+                }
+            },
+            {
+                "name": "hippo_question_post",
+                "description": "Post an open question to the live Question Board.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "question": { "type": "string" },
+                        "context": { "type": "string" },
+                        "asked_by": { "type": "string", "default": "agent" },
+                        "project": { "type": "string" }
+                    },
+                    "required": ["question"]
+                }
+            },
+            {
+                "name": "hippo_question_resolve",
+                "description": "Answer or dismiss a question on the live Question Board.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "id": { "type": "string" },
+                        "answer": { "type": "string" },
+                        "dismiss": { "type": "boolean", "default": false }
+                    },
+                    "required": ["id", "answer"]
+                }
+            },
+            {
+                "name": "ws_approvals_list",
+                "description": "List action approval requests.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "status": { "type": "string", "default": "all" }
+                    }
+                }
+            },
+            {
+                "name": "ws_approval_create",
+                "description": "Create an action approval request bound to target and risk level.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "action": { "type": "string" },
+                        "requested_by": { "type": "string", "default": "agent" },
+                        "risk": { "type": "string", "default": "medium" },
+                        "target": { "type": "string", "default": "workspace" },
+                        "params_json": { "type": "string", "default": "{}" },
+                        "ttl_minutes": { "type": "integer", "default": 60 }
+                    },
+                    "required": ["action"]
+                }
+            },
+            {
+                "name": "ws_approval_resolve",
+                "description": "Approve or reject a pending action approval.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "id": { "type": "string" },
+                        "approve": { "type": "boolean" }
+                    },
+                    "required": ["id", "approve"]
+                }
+            },
+            {
+                "name": "plaza_cards_list",
+                "description": "List or search cards on the self-hosted Hive Plaza (plaza.untouched.dev).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "q": { "type": "string" },
+                        "limit": { "type": "integer", "default": 20 },
+                        "offset": { "type": "integer", "default": 0 }
+                    }
+                }
+            },
+            {
+                "name": "plaza_card_publish",
+                "description": "Publish or update a Hive Plaza card (hivedock.plaza.card/v1 JSON object).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "card": { "type": "object" }
+                    },
+                    "required": ["card"]
+                }
+            },
+            {
+                "name": "runner_presets",
+                "description": "List native CLI runner presets and their real detected binary paths.",
+                "inputSchema": { "type": "object", "properties": {} }
+            },
+            {
+                "name": "webdav_status",
+                "description": "Inspect the native Rust WebDAV endpoints (/dav and /vault-dav) and storage roots.",
+                "inputSchema": { "type": "object", "properties": {} }
+            }
+        ])
+        .as_array()
+        .cloned()
+        .unwrap_or_default(),
+    );
+    json!({ "tools": tools })
 }
 
 pub async fn http_mcp_handler(
     State(app): State<AppHandle>,
+    principal_ext: Option<Extension<Principal>>,
+    headers: HeaderMap,
     Json(req): Json<JsonRpcRequest>,
 ) -> Response {
+    let principal = principal_ext
+        .map(|Extension(p)| p)
+        .unwrap_or_else(Principal::local_dev);
+
     match req.method.as_str() {
-        "initialize" => rpc_ok(
-            req.id,
-            json!({
-                "protocolVersion": "2024-11-05",
-                "capabilities": { "tools": {} },
-                "serverInfo": {
-                    "name": "hivedock-mango-hub",
-                    "version": env!("CARGO_PKG_VERSION")
-                }
-            }),
-        ),
+        "initialize" => {
+            let client_ver = req
+                .params
+                .get("protocolVersion")
+                .and_then(|v| v.as_str())
+                .unwrap_or(MCP_PROTOCOL_VERSION);
+            let negotiated = if client_ver == "2024-11-05" {
+                "2024-11-05"
+            } else {
+                MCP_PROTOCOL_VERSION
+            };
+            let session_id = format!("mcps_{}", uuid::Uuid::new_v4().simple());
+            if let Ok(mut s) = mcp_sessions().lock() {
+                s.insert(session_id.clone());
+            }
+            let mut resp = rpc_ok(
+                req.id,
+                json!({
+                    "protocolVersion": negotiated,
+                    "capabilities": { "tools": {} },
+                    "serverInfo": {
+                        "name": "hivedock-mango-hub",
+                        "version": env!("CARGO_PKG_VERSION")
+                    }
+                }),
+            );
+            if let Ok(val) = HeaderValue::from_str(&session_id) {
+                resp.headers_mut().insert(MCP_SESSION_HEADER, val);
+            }
+            resp
+        }
         "notifications/initialized" | "ping" => rpc_ok(req.id, json!({})),
-        "tools/list" => rpc_ok(req.id, mcp_tools_list()),
+        "tools/list" => {
+            let _ = &headers;
+            let mut payload = mcp_tools_list();
+            if let Some(tools) = payload.get_mut("tools").and_then(|v| v.as_array_mut()) {
+                tools.retain(|t| {
+                    let n = t.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                    principal.has_scope(required_scope_for_tool(n))
+                });
+            }
+            rpc_ok(req.id, payload)
+        }
         "tools/call" => {
             let name = req.params.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let scope = required_scope_for_tool(name);
             let args = req.params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            let proj_id = args.get("project_id").and_then(|v| v.as_str());
+
+            if let Err(err) = auth::authorize(&principal, scope, proj_id) {
+                auth::record_audit(&principal, "mcp.tools_call", name, proj_id, false, &err).await;
+                return rpc_ok(
+                    req.id,
+                    json!({
+                        "content": [{ "type": "text", "text": err }],
+                        "isError": true
+                    }),
+                );
+            }
+            auth::record_audit(&principal, "mcp.tools_call", name, proj_id, true, scope).await;
             let result = match name {
                 "hub_context" => {
                     match serde_json::from_value::<HubContextRequest>(args) {
@@ -620,6 +940,185 @@ pub async fn http_mcp_handler(
                 "system_doctor" => {
                     serde_json::to_string_pretty(&doctor::run_doctor()).map_err(|e| e.to_string())
                 }
+                "llm_providers_list" => {
+                    llm::list_llm_providers()
+                        .await
+                        .and_then(|p| serde_json::to_string_pretty(&p).map_err(|e| e.to_string()))
+                }
+                "llm_models_list" => {
+                    let base_url = args
+                        .get("base_url")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.trim().trim_end_matches('/').to_string())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(default_llm_base_url);
+                    let provider_id = args
+                        .get("provider_id")
+                        .and_then(|v| v.as_str())
+                        .map(String::from)
+                        .or_else(|| Some("manifest".to_string()));
+                    let api_key = default_llm_api_key();
+                    llm::list_llm_models(base_url.clone(), api_key, provider_id, None)
+                        .await
+                        .and_then(|models| {
+                            serde_json::to_string_pretty(&json!({
+                                "base_url": base_url,
+                                "count": models.len(),
+                                "models": models
+                            }))
+                            .map_err(|e| e.to_string())
+                        })
+                }
+                "llm_chat" => {
+                    let prompt = args.get("prompt").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+                    let system = args.get("system").and_then(|v| v.as_str()).map(|s| s.trim().to_string());
+                    let model = args
+                        .get("model")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("auto")
+                        .to_string();
+                    if prompt.is_empty() {
+                        Err("prompt is required".into())
+                    } else {
+                        let base_url = default_llm_base_url();
+                        let api_key = default_llm_api_key();
+                        if api_key.is_empty() {
+                            Err("No Manifest gateway API key configured (HIVEDOCK_LLM_API_KEY_FILE).".into())
+                        } else {
+                            let mut messages = Vec::new();
+                            if let Some(sys) = system.filter(|s| !s.is_empty()) {
+                                messages.push(json!({ "role": "system", "content": sys }));
+                            }
+                            messages.push(json!({ "role": "user", "content": prompt }));
+                            match crate::network_proxy::builder()
+                                .timeout(Duration::from_secs(60))
+                                .build()
+                            {
+                                Err(e) => Err(e.to_string()),
+                                Ok(client) => match client
+                                    .post(format!("{base_url}/chat/completions"))
+                                    .bearer_auth(api_key)
+                                    .json(&json!({ "model": model, "messages": messages }))
+                                    .send()
+                                    .await
+                                {
+                                    Ok(resp) => {
+                                        let status = resp.status();
+                                        let body: Value = resp.json().await.unwrap_or(Value::Null);
+                                        if !status.is_success() {
+                                            Err(format!("LLM gateway returned HTTP {status}: {body}"))
+                                        } else {
+                                            let content = body["choices"][0]["message"]["content"]
+                                                .as_str()
+                                                .unwrap_or("")
+                                                .to_string();
+                                            let used_model = body["model"].as_str().unwrap_or(&model);
+                                            serde_json::to_string_pretty(&json!({
+                                                "model": used_model,
+                                                "content": content
+                                            }))
+                                            .map_err(|e| e.to_string())
+                                        }
+                                    }
+                                    Err(e) => Err(format!("LLM gateway request failed: {}", e.without_url())),
+                                },
+                            }
+                        }
+                    }
+                }
+                "ws_pods_list" => {
+                    workspace_board::ws_pods_list()
+                        .and_then(|p| serde_json::to_string_pretty(&p).map_err(|e| e.to_string()))
+                }
+                "ws_pod_create" => {
+                    let name = args.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let topic = args.get("topic").and_then(|v| v.as_str()).map(String::from);
+                    let members = args.get("members").and_then(|v| v.as_array()).map(|arr| {
+                        arr.iter().filter_map(|x| x.as_str().map(String::from)).collect()
+                    });
+                    workspace_board::ws_pod_create(app, name, topic, members)
+                        .and_then(|p| serde_json::to_string_pretty(&p).map_err(|e| e.to_string()))
+                }
+                "ws_pod_messages" => {
+                    let pid = args.get("pod_id").and_then(|v| v.as_str()).unwrap_or("pod-general").to_string();
+                    let since = args.get("since_id").and_then(|v| v.as_str()).map(String::from);
+                    workspace_board::ws_pod_messages(pid, since)
+                        .and_then(|m| serde_json::to_string_pretty(&m).map_err(|e| e.to_string()))
+                }
+                "ws_pod_claim" => {
+                    let mid = args.get("message_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let agent = args.get("agent").and_then(|v| v.as_str()).map(String::from);
+                    workspace_board::ws_pod_claim(app, mid, agent)
+                        .and_then(|ok| serde_json::to_string_pretty(&json!({ "ok": ok })).map_err(|e| e.to_string()))
+                }
+                "hippo_question_list" => {
+                    let st = args.get("status").and_then(|v| v.as_str()).map(String::from);
+                    hippo_engine::hippo_question_list(st)
+                        .and_then(|q| serde_json::to_string_pretty(&q).map_err(|e| e.to_string()))
+                }
+                "hippo_question_post" => {
+                    let q = args.get("question").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let ctx = args.get("context").and_then(|v| v.as_str()).map(String::from);
+                    let by = args.get("asked_by").and_then(|v| v.as_str()).unwrap_or("agent").to_string();
+                    let proj = args.get("project").and_then(|v| v.as_str()).map(String::from);
+                    hippo_engine::hippo_question_post(app, q, ctx, Some(by), proj)
+                        .and_then(|r| serde_json::to_string_pretty(&r).map_err(|e| e.to_string()))
+                }
+                "hippo_question_resolve" => {
+                    let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let ans = args.get("answer").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let dis = args.get("dismiss").and_then(|v| v.as_bool());
+                    hippo_engine::hippo_question_resolve(app, id, ans, dis)
+                        .and_then(|r| serde_json::to_string_pretty(&r).map_err(|e| e.to_string()))
+                }
+                "ws_approvals_list" => {
+                    let st = args.get("status").and_then(|v| v.as_str()).map(String::from);
+                    workspace_board::ws_approvals_list(st)
+                        .and_then(|a| serde_json::to_string_pretty(&a).map_err(|e| e.to_string()))
+                }
+                "ws_approval_create" => {
+                    let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let req_by = args.get("requested_by").and_then(|v| v.as_str()).unwrap_or("agent").to_string();
+                    let risk = args.get("risk").and_then(|v| v.as_str()).unwrap_or("medium").to_string();
+                    let target = args.get("target").and_then(|v| v.as_str()).unwrap_or("workspace").to_string();
+                    let params = args.get("params_json").and_then(|v| v.as_str()).unwrap_or("{}").to_string();
+                    let ttl = args.get("ttl_minutes").and_then(|v| v.as_i64()).unwrap_or(60);
+                    workspace_board::ws_approval_create(app, action, req_by, risk, target, params, ttl)
+                        .and_then(|r| serde_json::to_string_pretty(&r).map_err(|e| e.to_string()))
+                }
+                "ws_approval_resolve" => {
+                    let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let approve = args.get("approve").and_then(|v| v.as_bool()).unwrap_or(false);
+                    workspace_board::ws_approval_resolve(app, id, approve)
+                        .and_then(|r| serde_json::to_string_pretty(&r).map_err(|e| e.to_string()))
+                }
+                "plaza_cards_list" => {
+                    let actor = plaza_server::actor_from_principal(&principal);
+                    let q = args.get("q").and_then(|v| v.as_str());
+                    let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(20) as u32;
+                    let offset = args.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                    plaza_server::PlazaStore::open_default()
+                        .and_then(|s| s.list_cards(&actor, q, limit, offset))
+                        .map_err(|e| format!("{e:?}"))
+                        .and_then(|v| serde_json::to_string_pretty(&v).map_err(|e| e.to_string()))
+                }
+                "plaza_card_publish" => {
+                    let actor = plaza_server::actor_from_principal(&principal);
+                    let card = args.get("card").cloned().unwrap_or(Value::Null);
+                    plaza_server::PlazaStore::open_default()
+                        .and_then(|s| s.publish_card(&actor, &card))
+                        .map_err(|e| format!("{e:?}"))
+                        .and_then(|v| serde_json::to_string_pretty(&v).map_err(|e| e.to_string()))
+                }
+                "runner_presets" => {
+                    serde_json::to_string_pretty(&runner_engine::runner_presets()).map_err(|e| e.to_string())
+                }
+                "webdav_status" => {
+                    webdav::webdav_status()
+                        .and_then(|s| serde_json::to_string_pretty(&s).map_err(|e| e.to_string()))
+                }
                 other => Err(format!("Unknown tool '{other}'")),
             };
 
@@ -641,5 +1140,99 @@ pub async fn http_mcp_handler(
             }
         }
         other => rpc_err(req.id, -32601, &format!("Method not found: {other}")),
+    }
+}
+
+/// Streamable HTTP `GET /mcp` — SSE stream scoped to the authenticated principal.
+pub async fn http_mcp_sse(
+    principal_ext: Option<Extension<Principal>>,
+    headers: HeaderMap,
+) -> Response {
+    let principal = principal_ext
+        .map(|Extension(p)| p)
+        .unwrap_or_else(Principal::local_dev);
+    if let Some(sid) = headers.get(MCP_SESSION_HEADER).and_then(|v| v.to_str().ok()) {
+        let valid = mcp_sessions().lock().map(|s| s.contains(sid)).unwrap_or(false);
+        if !valid {
+            return (StatusCode::NOT_FOUND, Json(json!({ "error": "Unknown MCP session" }))).into_response();
+        }
+    }
+    let rx = events::subscribe();
+    let stream = Box::pin(futures_util::stream::unfold(rx, move |mut rx| {
+        let principal = principal.clone();
+        async move {
+            loop {
+                match rx.recv().await {
+                    Ok(ev) => {
+                        if !principal.can_access_project(ev.project_id.as_deref()) {
+                            continue;
+                        }
+                        let data = serde_json::to_string(&ev).unwrap_or_else(|_| "{}".into());
+                        return Some((
+                            Ok::<SseEvent, Infallible>(
+                                SseEvent::default()
+                                    .id(ev.seq.to_string())
+                                    .event(ev.event_type)
+                                    .data(data),
+                            ),
+                            rx,
+                        ));
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+                }
+            }
+        }
+    }));
+    Sse::new(stream)
+        .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)).text("keep-alive"))
+        .into_response()
+}
+
+/// Streamable HTTP `DELETE /mcp` — terminate MCP session.
+pub async fn http_mcp_delete(headers: HeaderMap) -> Response {
+    if let Some(sid) = headers.get(MCP_SESSION_HEADER).and_then(|v| v.to_str().ok()) {
+        if let Ok(mut s) = mcp_sessions().lock() {
+            s.remove(sid);
+        }
+    }
+    (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mcp_tools_list_exposes_all_38_hub_tools() {
+        let payload = mcp_tools_list();
+        let tools = payload["tools"].as_array().expect("tools array");
+        assert_eq!(tools.len(), 38);
+        let names: HashSet<&str> = tools
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        for required in [
+            "hub_context",
+            "llm_providers_list",
+            "llm_models_list",
+            "llm_chat",
+            "ws_pods_list",
+            "ws_pod_create",
+            "ws_pod_messages",
+            "ws_pod_claim",
+            "hippo_question_list",
+            "hippo_question_post",
+            "hippo_question_resolve",
+            "ws_approvals_list",
+            "ws_approval_create",
+            "ws_approval_resolve",
+            "plaza_cards_list",
+            "plaza_card_publish",
+            "runner_presets",
+            "webdav_status",
+        ] {
+            assert!(names.contains(required), "missing MCP tool: {required}");
+        }
     }
 }

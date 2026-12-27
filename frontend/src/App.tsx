@@ -129,8 +129,8 @@ export default function App() {
   const [skillsAutoSync, setSkillsAutoSync] = useState(false)
   // Preserve the remaining module navigation preferences.
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => {
-    try { const saved = JSON.parse(localStorage.getItem('ui.navGroups') ?? 'null'); if (Array.isArray(saved)) return new Set(saved.filter((value): value is string => typeof value === 'string' && ['memory', 'skills', 'workspace', 'mcp', 'toolbox', 'settings'].includes(value))) } catch { /* Start with collapsed navigation groups. */ }
-    return new Set()
+    try { const saved = JSON.parse(localStorage.getItem('ui.navGroups') ?? 'null'); if (Array.isArray(saved)) return new Set(saved.filter((value): value is string => typeof value === 'string' && ['memory', 'skills', 'workspace', 'mcp', 'toolbox', 'settings'].includes(value))) } catch { /* Start with core hub navigation groups expanded. */ }
+    return new Set(['memory', 'skills', 'workspace'])
   })
   useEffect(() => { localStorage.setItem('ui.navGroups', JSON.stringify([...expandedGroups])) }, [expandedGroups])
   const previousNavigationPage = useRef(page)
@@ -474,9 +474,13 @@ export default function App() {
               {authState.required && (
                 <button
                   type="button"
-                  title={`Sign out (${authState.email ?? 'user'})`}
+                  title={`${t('auth.signOut')} (${authState.email ?? ''})`}
                   onClick={() => {
-                    void fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' })
+                    void fetch('/api/auth/logout', {
+                      method: 'POST',
+                      credentials: 'same-origin',
+                      headers: { 'X-Requested-With': 'HiveDock' },
+                    })
                       .then(() => setAuthState((prev) => ({ ...prev, authenticated: false })))
                   }}
                   className="app-icon-button"

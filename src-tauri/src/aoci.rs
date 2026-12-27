@@ -325,14 +325,31 @@ pub fn aoci_validate(repo_path: String) -> Result<AociValidationReport, String> 
     }
 
     let has_errors = issues.iter().any(|i| i.severity == "error");
-    Ok(AociValidationReport {
+    let report = AociValidationReport {
         valid: !has_errors,
         indexed_files: indexed.len(),
         live_files: live.len(),
         orphan_entries,
         missing_entries,
         issues,
-    })
+    };
+    if let Some(hub) = crate::agora::AgoraHub::try_global() {
+        let id = format!("aoci_{}", uuid::Uuid::new_v4().simple());
+        let repo_s = canon.to_string_lossy().to_string();
+        let a_txt = fs::read_to_string(canon.join("aoci.txt")).unwrap_or_default();
+        let m_txt = fs::read_to_string(canon.join("aoci.meta.txt")).unwrap_or_default();
+        let c_txt = fs::read_to_string(canon.join("aoci.code.txt")).unwrap_or_default();
+        let d_txt = fs::read_to_string(canon.join("aoci.database.txt")).unwrap_or_default();
+        let valid_p = crate::agora::PgInt(if report.valid { 1 } else { 0 });
+        let issues_json = serde_json::to_string(&report.issues).unwrap_or_else(|_| "[]".into());
+        let now = Utc::now().to_rfc3339();
+        let _ = crate::agora::block_on_agora(hub.pg.execute(
+            "INSERT INTO hd_aoci_snapshots (id, repo_path, aoci_txt, aoci_meta_txt, aoci_code_txt, aoci_database_txt, valid, issues_json, created_at)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+            &[&id, &repo_s, &a_txt, &m_txt, &c_txt, &d_txt, &valid_p, &issues_json, &now],
+        ));
+    }
+    Ok(report)
 }
 
 #[cfg(test)]

@@ -165,7 +165,8 @@ export async function invoke<T>(
   try {
     const resp = await fetch(`${apiBase()}/api/invoke/${encodeURIComponent(cmd)}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'HiveDock' },
       body: JSON.stringify(body),
     })
     let json: { ok?: boolean; data?: T; error?: string } | null = null

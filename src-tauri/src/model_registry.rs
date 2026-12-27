@@ -17,15 +17,68 @@ pub const CATALOG: &str = "catalog_providers";
 pub const MASTER: &str = "collaboration_settings";
 static CONFIG_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 const LOCKED: &str =
-    "系统凭证存储不可用或已锁定；请解锁系统钥匙串后重试。旧配置会保留，不会退回明文保存。";
+    "System credential store is unavailable or locked. Unlock the keyring or configure HIVEDOCK_VAULT_KEY_FILE / HIVEDOCK_API_KEY_FILE.";
 
 pub(crate) trait MasterKeys: Send + Sync {
     fn get(&self, id: &str) -> Result<Option<Vec<u8>>, String>;
     fn put(&self, id: &str, key: &[u8]) -> Result<(), String>;
 }
+fn derive_kek_from_secret(secret: &str) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(b"hivedock-model-vault-kek-v1:");
+    hasher.update(secret.trim().as_bytes());
+    let digest = hasher.finalize();
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&digest);
+    out
+}
+
+fn headless_kek() -> Option<[u8; 32]> {
+    let path = std::env::var("HIVEDOCK_VAULT_KEY_FILE")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            std::env::var("HIVEDOCK_API_KEY_FILE")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        })?;
+    let secret = std::fs::read_to_string(path).ok()?;
+    let trimmed = secret.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(derive_kek_from_secret(trimmed))
+}
+
+fn sealed_key_path(id: &str) -> Result<PathBuf, String> {
+    if id.is_empty()
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err("无效的模型保护密钥 ID".into());
+    }
+    Ok(crate::app_paths::data_root()?
+        .join("vault_keys")
+        .join(format!("{id}.enc")))
+}
+
 struct NativeKeys;
 impl MasterKeys for NativeKeys {
     fn get(&self, id: &str) -> Result<Option<Vec<u8>>, String> {
+        if let Some(kek) = headless_kek() {
+            let path = sealed_key_path(id)?;
+            if path.is_file() {
+                let bytes = std::fs::read(&path).map_err(|_| LOCKED)?;
+                return open(&kek, id, &bytes).map(Some);
+            }
+            if let Ok(entry) = keyring::Entry::new("com.agentmanager.model-vault.v1", id) {
+                if let Ok(value) = entry.get_secret() {
+                    return Ok(Some(value));
+                }
+            }
+            return Ok(None);
+        }
         if !cfg!(any(
             target_os = "windows",
             target_os = "macos",
@@ -42,6 +95,20 @@ impl MasterKeys for NativeKeys {
         }
     }
     fn put(&self, id: &str, key: &[u8]) -> Result<(), String> {
+        if let Some(kek) = headless_kek() {
+            let path = sealed_key_path(id)?;
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(|_| LOCKED)?;
+            }
+            let envelope = seal(&kek, id, key)?;
+            std::fs::write(&path, envelope).map_err(|_| LOCKED)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+            }
+            return Ok(());
+        }
         if !cfg!(any(
             target_os = "windows",
             target_os = "macos",
@@ -910,6 +977,16 @@ mod tests {
         assert!(read_optional(&path).is_err());
         r.store.conn.lock().unwrap().execute("INSERT INTO app_settings(setting_key,value_json,updated_at) VALUES(?1,'{broken','now')",[LLM]).unwrap();
         assert!(r.legacy_setting(LLM).is_err());
+    }
+    #[test]
+    fn headless_kek_wraps_and_unwraps_master_key() {
+        let kek = derive_kek_from_secret("fixture-server-secret");
+        let id = "vault-key-test-1";
+        let master = [77u8; 32];
+        let envelope = seal(&kek, id, &master).unwrap();
+        assert_ne!(envelope.as_slice(), master.as_slice());
+        assert_eq!(open(&kek, id, &envelope).unwrap().as_slice(), master.as_slice());
+        assert!(open(&derive_kek_from_secret("wrong-secret"), id, &envelope).is_err());
     }
     #[test]
     #[ignore = "explicit OS credential-store smoke test; creates and deletes only a random fixture entry"]

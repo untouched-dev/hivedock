@@ -342,7 +342,88 @@ struct VaultConfig {
     mcp_oauth_client_secret: String,
 }
 
+fn seed_s3_from_env_if_unconfigured(store: &TelemetryStore) {
+    // 1. Auto-seed Cloud-MCP-Server endpoint (`https://hive.untouched.dev/mcp`) when unset.
+    let existing_mcp_url = store
+        .app_setting_get::<String>(SETTING_MCP_URL)
+        .unwrap_or_default();
+    if existing_mcp_url.trim().is_empty() {
+        if let (Ok(pub_url), Ok(key_file)) = (
+            std::env::var("HIVEDOCK_PUBLIC_URL"),
+            std::env::var("HIVEDOCK_API_KEY_FILE"),
+        ) {
+            let pub_trimmed = pub_url.trim().trim_end_matches('/');
+            if !pub_trimmed.is_empty() {
+                if let Ok(key_raw) = std::fs::read_to_string(key_file) {
+                    let api_key = key_raw.trim();
+                    if !api_key.is_empty() {
+                        if let Ok(enc_mcp_pat) = crate::llm::encrypt_api_key(api_key) {
+                            let _ = store.app_setting_set(SETTING_MCP_URL, &pub_trimmed);
+                            let _ = store.app_setting_set(SETTING_MCP_PAT, &enc_mcp_pat);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Auto-seed HF S3 when unconfigured or pointing at the broken AmberDAV URL.
+    let endpoint_env = std::env::var("HIVEDOCK_S3_ENDPOINT")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let access_file = std::env::var("HIVEDOCK_S3_ACCESS_KEY_FILE").ok();
+    let secret_file = std::env::var("HIVEDOCK_S3_SECRET_KEY_FILE").ok();
+    let (Some(endpoint), Some(ak_path), Some(sk_path)) = (endpoint_env, access_file, secret_file) else {
+        return;
+    };
+    let existing_endpoint = store
+        .app_setting_get::<String>(SETTING_ENDPOINT)
+        .unwrap_or_default();
+    let existing_url = store
+        .app_setting_get::<String>(SETTING_URL)
+        .unwrap_or_default();
+    let url_trimmed = existing_url.trim().trim_end_matches('/');
+    let can_seed_s3 = existing_endpoint.trim().is_empty()
+        && (url_trimmed.is_empty() || url_trimmed == "https://dav.untouched.dev");
+    if !can_seed_s3 {
+        return;
+    }
+    let Ok(ak_raw) = std::fs::read_to_string(ak_path) else { return };
+    let Ok(sk_raw) = std::fs::read_to_string(sk_path) else { return };
+    let access_key = ak_raw.trim();
+    let secret_key = sk_raw.trim();
+    if access_key.is_empty() || secret_key.is_empty() {
+        return;
+    }
+    let url = std::env::var("HIVEDOCK_S3_URL")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "s3://hive/vault".into());
+    let region = std::env::var("HIVEDOCK_S3_REGION")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "us-east-1".into());
+    let path_style = std::env::var("HIVEDOCK_S3_PATH_STYLE")
+        .ok()
+        .map(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+        .unwrap_or(true);
+    let Ok(enc_user) = crate::llm::encrypt_api_key(access_key) else { return };
+    let Ok(enc_pat) = crate::llm::encrypt_api_key(secret_key) else { return };
+    let _ = store.app_setting_set(SETTING_KIND, &"s3");
+    let _ = store.app_setting_set(SETTING_CRED_KIND, &"s3");
+    let _ = store.app_setting_set(SETTING_URL, &url);
+    let _ = store.app_setting_set(SETTING_ENDPOINT, &endpoint);
+    let _ = store.app_setting_set(SETTING_REGION, &region);
+    let _ = store.app_setting_set(SETTING_PATH_STYLE, &path_style);
+    let _ = store.app_setting_set(SETTING_USER, &enc_user);
+    let _ = store.app_setting_set(SETTING_PAT, &enc_pat);
+}
+
 fn vault_config(store: &TelemetryStore) -> Result<VaultConfig, String> {
+    seed_s3_from_env_if_unconfigured(store);
     // Take one snapshot. A scheduled run must not pair an old destination with
     // credentials from settings saved by the UI between two separate reads.
     let values = {

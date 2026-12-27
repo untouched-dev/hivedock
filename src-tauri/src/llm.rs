@@ -200,25 +200,25 @@ pub struct OllamaTestResult {
     pub models: Vec<OllamaModelInfo>,
 }
 
-// 内置 provider 默认值。88API 是项目唯一的内置赞助商入口；模型 ID 不臆测，
-// 用户在 88API 控制台按当前可用额度选择后填写。
-pub const SPONSOR_PROVIDER_ID: &str = "88api";
-pub const SPONSOR_PROVIDER_NAME: &str = "88API";
-pub const SPONSOR_BASE_URL: &str = "https://api.88api.net/v1";
-// 预留的赞助商注册入口，当前界面未直接引用。
+// Default built-in provider: our own Manifest LLM Gateway (gateway.untouched.dev).
+// Model "auto" routes dynamically with automatic fallbacks configured in Manifest.
+pub const DEFAULT_GATEWAY_PROVIDER_ID: &str = "manifest";
+pub const DEFAULT_GATEWAY_PROVIDER_NAME: &str = "Manifest Gateway";
+pub const DEFAULT_GATEWAY_BASE_URL: &str = "https://gateway.untouched.dev/v1";
+pub const DEFAULT_GATEWAY_MODEL: &str = "auto";
 #[allow(dead_code)]
-pub const SPONSOR_CREDITS_URL: &str = "https://88api.net/sign-up?aff=VNNV";
+pub const DEFAULT_GATEWAY_CONSOLE_URL: &str = "https://gateway.untouched.dev";
 
 pub fn builtin_defaults(
 ) -> HashMap<&'static str, (&'static str, &'static str, &'static str, u32, u32)> {
     // id -> (name, base_url, model, context_window, max_output_tokens)
     let mut m = HashMap::new();
     m.insert(
-        SPONSOR_PROVIDER_ID,
+        DEFAULT_GATEWAY_PROVIDER_ID,
         (
-            SPONSOR_PROVIDER_NAME,
-            SPONSOR_BASE_URL,
-            "",
+            DEFAULT_GATEWAY_PROVIDER_NAME,
+            DEFAULT_GATEWAY_BASE_URL,
+            DEFAULT_GATEWAY_MODEL,
             128000,
             16384,
         ),
@@ -281,10 +281,9 @@ fn normalize_ollama_base_url(raw: &str) -> Result<String, String> {
 }
 
 fn normalize_memory_extraction_config(mut config: MemoryExtractionConfig) -> MemoryExtractionConfig {
-    // The retired presets were built-ins, not user custom providers. Clear a
-    // stale selection rather than silently redirecting it to 88API without an
-    // API key and explicit model ID.
-    if matches!(config.provider_id.as_deref(), Some("deepseek" | "openai")) {
+    // The retired built-in presets are no longer shipped; clear stale
+    // selections rather than silently redirecting to another provider.
+    if matches!(config.provider_id.as_deref(), Some("deepseek" | "openai" | "88api")) {
         config.provider_id = None;
     }
     config
@@ -376,28 +375,103 @@ fn load_providers() -> Result<Vec<LlmProvider>, String> {
         .map(serde_json::from_value)
         .collect::<Result<_, _>>()
         .map_err(|e| e.to_string())?;
+    let retired_ids: Vec<String> = providers
+        .iter()
+        .filter(|p| !p.is_custom && matches!(p.id.as_str(), "deepseek" | "openai" | "88api"))
+        .map(|p| p.id.clone())
+        .collect();
+    for retired_id in &retired_ids {
+        let _ = registry.delete(LLM, retired_id);
+    }
+    if !retired_ids.is_empty() {
+        providers.retain(|p| !retired_ids.contains(&p.id));
+    }
+    let env_base_url = std::env::var("HIVEDOCK_LLM_BASE_URL")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let env_model = std::env::var("HIVEDOCK_LLM_MODEL")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let env_api_key = std::env::var("HIVEDOCK_LLM_API_KEY_FILE")
+        .ok()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     for (id, (name, base_url, model, ctx, max_out)) in builtin_defaults() {
-        if !providers.iter().any(|p| p.id == id) {
-            let provider = LlmProvider {
-                id: id.into(),
-                name: name.into(),
-                base_url: base_url.into(),
-                model: model.into(),
-                api_key: String::new(),
-                is_custom: false,
-                enabled: false,
-                context_window: Some(ctx),
-                max_output_tokens: Some(max_out),
-                proxy: crate::network_proxy::ModelProxyConfig::default(),
-                identity: None,
-            };
-            registry.save(
-                LLM,
-                &serde_json::to_value(&provider).map_err(|e| e.to_string())?,
-                None,
-            )?;
-            providers.insert(0, provider);
+        let resolved_base = if id == DEFAULT_GATEWAY_PROVIDER_ID {
+            env_base_url.as_deref().unwrap_or(base_url)
+        } else {
+            base_url
+        };
+        let resolved_model = if id == DEFAULT_GATEWAY_PROVIDER_ID {
+            env_model.as_deref().unwrap_or(model)
+        } else {
+            model
+        };
+        if let Some(existing) = providers.iter_mut().find(|p| p.id == id) {
+            if id == DEFAULT_GATEWAY_PROVIDER_ID {
+                if let Some(ref key) = env_api_key {
+                    let needs_key_update = registry
+                        .resolve(LLM, id)
+                        .map(|(_, _, sec)| sec.as_str() != key.as_str())
+                        .unwrap_or(true);
+                    let needs_url_update = existing.base_url.trim_end_matches('/')
+                        != resolved_base.trim_end_matches('/');
+                    if needs_key_update || needs_url_update {
+                        existing.base_url = resolved_base.into();
+                        if existing.model.trim().is_empty() {
+                            existing.model = resolved_model.into();
+                        }
+                        existing.enabled = true;
+                        registry.save(
+                            LLM,
+                            &serde_json::to_value(&*existing).map_err(|e| e.to_string())?,
+                            Some(key.as_str()),
+                        )?;
+                        if memory_extraction_config().provider_id.is_none() {
+                            let _ = save_memory_extraction_config(&MemoryExtractionConfig {
+                                provider_id: Some(DEFAULT_GATEWAY_PROVIDER_ID.into()),
+                            });
+                        }
+                    }
+                }
+            }
+            continue;
         }
+        let secret = if id == DEFAULT_GATEWAY_PROVIDER_ID {
+            env_api_key.as_deref()
+        } else {
+            None
+        };
+        let provider = LlmProvider {
+            id: id.into(),
+            name: name.into(),
+            base_url: resolved_base.into(),
+            model: resolved_model.into(),
+            api_key: String::new(),
+            is_custom: false,
+            enabled: secret.is_some(),
+            context_window: Some(ctx),
+            max_output_tokens: Some(max_out),
+            proxy: crate::network_proxy::ModelProxyConfig::default(),
+            identity: None,
+        };
+        registry.save(
+            LLM,
+            &serde_json::to_value(&provider).map_err(|e| e.to_string())?,
+            secret,
+        )?;
+        if id == DEFAULT_GATEWAY_PROVIDER_ID
+            && secret.is_some()
+            && memory_extraction_config().provider_id.is_none()
+        {
+            let _ = save_memory_extraction_config(&MemoryExtractionConfig {
+                provider_id: Some(DEFAULT_GATEWAY_PROVIDER_ID.into()),
+            });
+        }
+        providers.insert(0, provider);
     }
     Ok(providers)
 }
@@ -479,12 +553,12 @@ fn resolve_draft(mut provider: LlmProvider) -> Result<LlmProvider, String> {
     Ok(provider)
 }
 /// Remove retired built-in provider records from persisted settings. They were
-/// never user-created custom providers, so the sponsor migration can remove
-/// them without touching a user's custom OpenAI-compatible endpoint.
+/// never user-created custom providers, so the migration can remove them
+/// without touching a user's custom OpenAI-compatible endpoint.
 fn remove_retired_builtins(providers: &mut Vec<LlmProvider>) -> bool {
     let before = providers.len();
     providers.retain(|provider| {
-        provider.is_custom || !matches!(provider.id.as_str(), "deepseek" | "openai")
+        provider.is_custom || !matches!(provider.id.as_str(), "deepseek" | "openai" | "88api")
     });
     providers.len() != before
 }
@@ -1090,8 +1164,8 @@ pub async fn test_llm_provider(provider: LlmProvider) -> Result<String, String> 
 
 /// List model ids exposed by an OpenAI-compatible endpoint.
 ///
-/// Gateways such as 88API publish dozens of models and the exact ids change
-/// over time, so typing one by hand is error-prone.  Kept separate from
+/// Gateways such as Manifest publish many models and route dynamically,
+/// so typing model ids by hand is error-prone. Kept separate from
 /// `test_llm_provider` because the draft provider being edited may not be
 /// saved yet: only the base URL and key are needed here.
 pub async fn list_llm_models(
@@ -1204,7 +1278,8 @@ mod tests {
     use super::{
         builtin_defaults, decrypt_api_key, encrypt_api_key, normalize_memory_extraction_config,
         remove_retired_builtins, LlmProvider, MemoryExtractionConfig, ENCRYPTED_KEY_PREFIX,
-        SPONSOR_BASE_URL, SPONSOR_CREDITS_URL, SPONSOR_PROVIDER_ID, SPONSOR_PROVIDER_NAME,
+        DEFAULT_GATEWAY_BASE_URL, DEFAULT_GATEWAY_CONSOLE_URL, DEFAULT_GATEWAY_MODEL,
+        DEFAULT_GATEWAY_PROVIDER_ID, DEFAULT_GATEWAY_PROVIDER_NAME,
     };
     use crate::thinking::strip_thinking_blocks;
 
@@ -1221,14 +1296,22 @@ mod tests {
     }
 
     #[test]
-    fn sponsor_is_the_only_builtin_provider() {
+    fn manifest_gateway_is_the_only_builtin_provider() {
         let defaults = builtin_defaults();
         assert_eq!(defaults.len(), 1);
         assert_eq!(
-            defaults.get(SPONSOR_PROVIDER_ID),
-            Some(&(SPONSOR_PROVIDER_NAME, SPONSOR_BASE_URL, "", 128000, 16384))
+            defaults.get(DEFAULT_GATEWAY_PROVIDER_ID),
+            Some(&(
+                DEFAULT_GATEWAY_PROVIDER_NAME,
+                DEFAULT_GATEWAY_BASE_URL,
+                DEFAULT_GATEWAY_MODEL,
+                128000,
+                16384
+            ))
         );
-        assert_eq!(SPONSOR_CREDITS_URL, "https://88api.net/sign-up?aff=VNNV");
+        assert_eq!(DEFAULT_GATEWAY_PROVIDER_ID, "manifest");
+        assert_eq!(DEFAULT_GATEWAY_BASE_URL, "https://gateway.untouched.dev/v1");
+        assert_eq!(DEFAULT_GATEWAY_CONSOLE_URL, "https://gateway.untouched.dev");
     }
 
     #[test]
@@ -1241,8 +1324,9 @@ mod tests {
         let mut providers = vec![
             provider("deepseek", false),
             provider("openai", false),
+            provider("88api", false),
             provider("openai", true),
-            provider("custom_88proxy", true),
+            provider("custom_proxy", true),
         ];
         assert!(remove_retired_builtins(&mut providers));
         assert_eq!(providers.len(), 2);
@@ -1252,8 +1336,12 @@ mod tests {
             None
         );
         assert_eq!(
-            normalize_memory_extraction_config(MemoryExtractionConfig { provider_id: Some("custom_88proxy".into()) }).provider_id.as_deref(),
-            Some("custom_88proxy")
+            normalize_memory_extraction_config(MemoryExtractionConfig { provider_id: Some("88api".into()) }).provider_id,
+            None
+        );
+        assert_eq!(
+            normalize_memory_extraction_config(MemoryExtractionConfig { provider_id: Some("custom_proxy".into()) }).provider_id.as_deref(),
+            Some("custom_proxy")
         );
     }
 

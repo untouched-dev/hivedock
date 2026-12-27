@@ -131,22 +131,24 @@ export function WorkspaceBoard({ active = true }: { active?: boolean }) {
               <option key={p.id} value={p.id}>{p.key} — {p.name}</option>
             ))}
           </select>
-          <div className="flex overflow-hidden rounded-md border border-[var(--app-control-stroke)]">
+          <div role="group" aria-label={t('hubPages.workspaceBoard.title')} className="flex overflow-hidden rounded-md border border-[var(--app-control-stroke)]">
             <button
               type="button"
               onClick={() => setView('board')}
               aria-label="Board"
+              aria-pressed={view === 'board'}
               className={`px-2.5 py-1.5 text-xs ${view === 'board' ? 'bg-blue-600 text-white' : 'bg-[var(--app-surface)] text-[var(--app-secondary)] hover:bg-[var(--app-hover)]'}`}
             >
-              <KanbanSquare className="h-3.5 w-3.5" />
+              <KanbanSquare className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
             <button
               type="button"
               onClick={() => setView('table')}
               aria-label="Table"
+              aria-pressed={view === 'table'}
               className={`px-2.5 py-1.5 text-xs ${view === 'table' ? 'bg-blue-600 text-white' : 'bg-[var(--app-surface)] text-[var(--app-secondary)] hover:bg-[var(--app-hover)]'}`}
             >
-              <List className="h-3.5 w-3.5" />
+              <List className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
           </div>
           <button

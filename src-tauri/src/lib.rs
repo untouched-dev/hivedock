@@ -1,6 +1,7 @@
 mod agent_cli;
 mod agent_http;
 mod agent_sources;
+pub mod agora;
 mod annual_letter;
 pub mod aoci;
 mod app_paths;
@@ -19,10 +20,17 @@ mod dsh_observe;
 mod dsh_transcript;
 mod env_manager;
 mod equipment_profiles;
+pub mod events;
 pub mod fleet_specs;
 pub mod hippo_engine;
 pub mod hotplug;
 pub mod hub_mcp;
+pub mod jobs;
+pub mod openapi;
+pub mod plaza_server;
+pub mod sandbox;
+pub mod webdav;
+pub mod workflows;
 mod hive_plaza;
 mod hive_plaza_cards;
 mod hive_plaza_documents;
@@ -142,6 +150,20 @@ pub fn run() {
         memory_ingest::init_ingest(ingest.clone());
         telemetry_store::init_shared(telemetry);
         mcp_probe_updater::start(app.clone());
+
+        // Initialize Agora persistence & durable event outbox when configured.
+        if let Some(cfg) = agora::AgoraConfig::from_env() {
+            match agora::AgoraHub::connect(cfg).await {
+                Ok(hub) => {
+                    eprintln!("[agora] connected and migrations up to date");
+                    events::start_outbox_poller(hub.pg.clone());
+                    agora::AgoraHub::init_global(hub);
+                }
+                Err(e) => {
+                    eprintln!("[agora] WARNING: failed to connect to Agora: {e}");
+                }
+            }
+        }
 
         // Background maintenance waits for the WebUI shell to report ready (or bounded fallback).
         let startup_handle = app.clone();

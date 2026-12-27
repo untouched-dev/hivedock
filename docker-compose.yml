@@ -5,7 +5,13 @@ services:
       dockerfile: Dockerfile
     container_name: hivedock-webui
     restart: unless-stopped
+    user: "1000:1000"
     environment:
+      HOME: "/srv/workspace/home/bkg"
+      XDG_CONFIG_HOME: "/srv/workspace/home/bkg/.config"
+      XDG_DATA_HOME: "/srv/workspace/home/bkg/.local/share"
+      XDG_CACHE_HOME: "/srv/workspace/home/bkg/.cache"
+      PATH: "/opt/agents/bin:/srv/workspace/home/bkg/.local/bin:/srv/workspace/home/bkg/.opencode/bin:/srv/workspace/home/bkg/.nvm/versions/node/v24.24.0/bin:/usr/local/bin:/usr/bin:/bin"
       HIVEDOCK_HOST: "0.0.0.0"
       HIVEDOCK_PORT: "8080"
       HIVEDOCK_DIST: "/app/frontend/dist"
@@ -16,9 +22,28 @@ services:
       HIVEDOCK_SMTP_PORT: "25"
       HIVEDOCK_SMTP_FROM: "hivedock@untouched.dev"
       HIVEDOCK_PUBLIC_URL: "https://hive.untouched.dev"
+      HIVEDOCK_PLAZA_URL: "https://plaza.untouched.dev"
+      HIVEDOCK_PLAZA_INTERNAL_URL: "http://127.0.0.1:8080"
+      HIVEDOCK_LLM_BASE_URL: "https://gateway.untouched.dev/v1"
+      HIVEDOCK_LLM_MODEL: "auto"
+      HIVEDOCK_LLM_API_KEY_FILE: "/run/secrets/manifest_agent_key"
+      HIVEDOCK_WEBDAV_ROOT: "/srv/workspace/home/bkg/.local/share/hivedock/webdav"
+      HIVEDOCK_HF_TOKEN_FILE: "/run/secrets/hf_token"
+      HIVEDOCK_S3_URL: "s3://hive/vault"
+      HIVEDOCK_S3_ENDPOINT: "https://eysho-it.s3.hf.co"
+      HIVEDOCK_S3_REGION: "us-east-1"
+      HIVEDOCK_S3_PATH_STYLE: "true"
+      HIVEDOCK_S3_ACCESS_KEY_FILE: "/run/secrets/hf_s3_access_key_id"
+      HIVEDOCK_S3_SECRET_KEY_FILE: "/run/secrets/hf_s3_secret_access_key"
     secrets:
       - hivedock_api_key
+      - manifest_agent_key
+      - hf_token
+      - hf_s3_access_key_id
+      - hf_s3_secret_access_key
     volumes:
+      - /srv/workspace/home/bkg:/srv/workspace/home/bkg
+      - hivedock_agents_opt:/opt/agents:ro
       - hivedock_data:/data
     networks:
       - bkg_net
@@ -29,14 +54,104 @@ services:
       - "traefik.http.routers.hivedock.entrypoints=websecure"
       - "traefik.http.routers.hivedock.tls=true"
       - "traefik.http.routers.hivedock.tls.certresolver=le"
+      - "traefik.http.routers.hivedock.service=hivedock"
+      - "traefik.http.routers.hivedock-plaza.rule=Host(`plaza.untouched.dev`)"
+      - "traefik.http.routers.hivedock-plaza.entrypoints=websecure"
+      - "traefik.http.routers.hivedock-plaza.tls=true"
+      - "traefik.http.routers.hivedock-plaza.tls.certresolver=le"
+      - "traefik.http.routers.hivedock-plaza.service=hivedock"
       - "traefik.http.services.hivedock.loadbalancer.server.port=8080"
+
+  # AmberDAV Sidecar: WebDAV (https://dav.untouched.dev/dav) + Web-Dateimanager
+  # (https://dav.untouched.dev). Gleiche Traefik-Let's-Encrypt-Infrastruktur wie
+  # HiveDock oben (certresolver=le). Passwort kommt aus der Secret-Datei
+  # /srv/workspace/secrets/hivedock/amberdav.env (AMBERDAV_PASSWORD=...,
+  # chmod 600) - nie in dieses Repo committen.
+  amberdav:
+    image: ghcr.io/kylejameswalker/amberdav:latest
+    container_name: hivedock-amberdav
+    restart: unless-stopped
+    env_file:
+      - /srv/workspace/secrets/hivedock/amberdav.env
+    environment:
+      AMBERDAV_ROOT: "/data"
+      AMBERDAV_PORT: "8080"
+      AMBERDAV_BIND: "0.0.0.0"
+      AMBERDAV_PERMISSION: "read_write"
+      AMBERDAV_DISPLAY_PASSWORD: "false"
+    volumes:
+      - amberdav_data:/data
+    networks:
+      - bkg_net
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=bkg_net"
+      - "traefik.http.routers.amberdav.rule=Host(`dav.untouched.dev`)"
+      - "traefik.http.routers.amberdav.entrypoints=websecure"
+      - "traefik.http.routers.amberdav.tls=true"
+      - "traefik.http.routers.amberdav.tls.certresolver=le"
+      - "traefik.http.services.amberdav.loadbalancer.server.port=8080"
+    healthcheck:
+      # 127.0.0.1, nicht localhost: localhost zeigt im Container auf IPv6 ::1,
+      # wo AmberDAV (IPv4-Bind) nicht lauscht -> Container bliebe unhealthy
+      # und Traefik wuerde ihn nicht routen.
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:8080/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # Real CLI Agents Sidecar: installs official @anthropic-ai/claude-code,
+  # @openai/codex, and @google/gemini-cli into shared /opt/agents volume so
+  # both hivedock-agents and hivedock-webui can execute real agent CLIs.
+  agents:
+    build:
+      context: .
+      dockerfile: Dockerfile.agents
+    container_name: hivedock-agents
+    restart: unless-stopped
+    user: "1000:1000"
+    environment:
+      HOME: "/srv/workspace/home/bkg"
+      PATH: "/opt/agents/bin:/srv/workspace/home/bkg/.local/bin:/srv/workspace/home/bkg/.opencode/bin:/srv/workspace/home/bkg/.nvm/versions/node/v24.24.0/bin:/usr/local/bin:/usr/bin:/bin"
+      OPENAI_BASE_URL: "https://gateway.untouched.dev/v1"
+      ANTHROPIC_BASE_URL: "https://gateway.untouched.dev"
+      HIVEDOCK_URL: "http://hivedock-webui:8080"
+      HIVEDOCK_MCP_URL: "http://hivedock-webui:8080/mcp"
+    secrets:
+      - hivedock_api_key
+      - manifest_agent_key
+      - hf_token
+      - hf_s3_access_key_id
+      - hf_s3_secret_access_key
+    volumes:
+      - /srv/workspace/home/bkg:/srv/workspace/home/bkg
+      - hivedock_agents_opt:/opt/agents
+    networks:
+      - bkg_net
+    healthcheck:
+      test: ["CMD", "sh", "-c", "command -v claude >/dev/null && command -v codex >/dev/null && command -v gemini >/dev/null"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
 
 volumes:
   hivedock_data:
+  hivedock_agents_opt:
+  amberdav_data:
 
 secrets:
   hivedock_api_key:
     file: /srv/workspace/secrets/hivedock/api_key
+  manifest_agent_key:
+    file: /srv/workspace/secrets/hivedock/manifest_agent_key
+  hf_token:
+    file: /srv/workspace/secrets/hivedock/hf_token
+  hf_s3_access_key_id:
+    file: /srv/workspace/secrets/hivedock/hf_s3_access_key_id
+  hf_s3_secret_access_key:
+    file: /srv/workspace/secrets/hivedock/hf_s3_secret_access_key
 
 networks:
   bkg_net:

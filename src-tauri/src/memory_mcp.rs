@@ -812,20 +812,32 @@ async fn memory_mcp_install_impl(agent_type: String) -> Result<MemoryMcpStatus, 
     }
     // An invalid binding still occupies the CLI registry name and must be
     // removed during explicit repair. Configuration health is not existence.
-    let existing = run_agent_cli(
-        if agent_type.starts_with("codex") { "codex" } else { "claude" },
-        &["mcp".into(), "get".into(), SERVER_NAME.into()],
-    )?;
+    let cli = if agent_type.starts_with("codex") { "codex" } else { "claude" };
+    let existing = match run_agent_cli(cli, &["mcp".into(), "get".into(), SERVER_NAME.into()]) {
+        Ok(out) => out,
+        Err(_) => {
+            // Direct-file fallback when the agent CLI is not installed (e.g. inside Docker).
+            if agent_type == "claude_cli" {
+                crate::mcp_registry::write_claude_cli_json_entry(
+                    SERVER_NAME,
+                    &json!({ "type": "stdio", "command": executable, "args": ["--mcp-memory"] }),
+                    LEGACY_SERVER_NAMES,
+                )?;
+            } else {
+                crate::mcp_registry::write_codex_toml_entry(
+                    SERVER_NAME,
+                    &executable,
+                    &["--mcp-memory".to_string()],
+                    &std::collections::BTreeMap::new(),
+                    LEGACY_SERVER_NAMES,
+                )?;
+            }
+            return configuration_status(&agent_type);
+        }
+    };
     if existing.status.success() {
         let remove_args = vec!["mcp".into(), "remove".into(), SERVER_NAME.into()];
-        let remove = run_agent_cli(
-            if agent_type.starts_with("codex") {
-                "codex"
-            } else {
-                "claude"
-            },
-            &remove_args,
-        )?;
+        let remove = run_agent_cli(cli, &remove_args)?;
         if !remove.status.success() {
             return Err(format!(
                 "更新 {} MCP 前移除旧配置失败：{}",
@@ -837,10 +849,7 @@ async fn memory_mcp_install_impl(agent_type: String) -> Result<MemoryMcpStatus, 
     // 旧名称的历史节点一并清理；不存在时忽略 CLI 的非零返回。
     for legacy in LEGACY_SERVER_NAMES {
         let legacy_remove = vec!["mcp".into(), "remove".into(), (*legacy).into()];
-        let _ = run_agent_cli(
-            if agent_type.starts_with("codex") { "codex" } else { "claude" },
-            &legacy_remove,
-        );
+        let _ = run_agent_cli(cli, &legacy_remove);
     }
     let args = match agent_type.as_str() {
         "codex_cli" | "codex_desktop" => vec![
@@ -862,11 +871,6 @@ async fn memory_mcp_install_impl(agent_type: String) -> Result<MemoryMcpStatus, 
             "--mcp-memory".into(),
         ],
         _ => unreachable!(),
-    };
-    let cli = if agent_type.starts_with("codex") {
-        "codex"
-    } else {
-        "claude"
     };
     let output = run_agent_cli(cli, &args)?;
     if !output.status.success() {
@@ -904,7 +908,21 @@ pub async fn memory_mcp_uninstall(agent_type: String) -> Result<(), String> {
         "claude"
     };
     let args = vec!["mcp".into(), "remove".into(), SERVER_NAME.into()];
-    let output = run_agent_cli(cli, &args)?;
+    let output = match run_agent_cli(cli, &args) {
+        Ok(out) => out,
+        Err(_) => {
+            if agent_type == "claude_cli" {
+                return crate::mcp_registry::remove_claude_cli_json_entry(
+                    SERVER_NAME,
+                    LEGACY_SERVER_NAMES,
+                );
+            }
+            return crate::mcp_registry::remove_codex_toml_entry(
+                SERVER_NAME,
+                LEGACY_SERVER_NAMES,
+            );
+        }
+    };
     if output.status.success() {
         return Ok(());
     }

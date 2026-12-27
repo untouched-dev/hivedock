@@ -1,7 +1,6 @@
 import { useId, useState, type FormEvent } from 'react'
-import { invoke } from '../../lib/webBridge'
 import { useTranslation } from 'react-i18next'
-import { Eye, EyeOff, ExternalLink, Hexagon, Loader2, LogOut, UserRound } from 'lucide-react'
+import { Eye, EyeOff, Hexagon, Loader2, LogOut, UserRound } from 'lucide-react'
 import type { HivePlazaAccount } from '../../types/plaza'
 import { plazaApi } from './api'
 import {
@@ -16,7 +15,7 @@ function accountInitial(account: HivePlazaAccount) {
   return source ? Array.from(source)[0].toUpperCase() : ''
 }
 
-/** 未登录时的登录门禁卡片：需先使用 AI 时刻账号登录后方可使用蜂巢广场。 */
+/** Sign-in and registration card for the self-hosted Hive Plaza (`plaza.untouched.dev`). */
 export function PlazaSignInPanel({
   account,
   onAccountChange,
@@ -26,38 +25,41 @@ export function PlazaSignInPanel({
 }) {
   const { t } = useTranslation()
   const formId = useId()
+  const [mode, setMode] = useState<'login' | 'register'>('login')
   const [identity, setIdentity] = useState('')
+  const [email, setEmail] = useState('')
+  const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
-  const [signingIn, setSigningIn] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [registerNotice, setRegisterNotice] = useState<string | null>(null)
-  const canSubmit = identity.trim().length > 0 && password.length > 0 && !signingIn
 
-  async function signIn(event: FormEvent<HTMLFormElement>) {
+  const canSubmit = mode === 'login'
+    ? identity.trim().length > 0 && password.length > 0 && !submitting
+    : email.trim().length > 0 && password.length >= 8 && !submitting
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!canSubmit) return
-    setSigningIn(true)
+    setSubmitting(true)
     setError(null)
     try {
-      const next = await plazaApi.login(identity.trim(), password)
+      const next = mode === 'login'
+        ? await plazaApi.login(identity.trim(), password)
+        : await plazaApi.register(email.trim(), username.trim(), password)
       setPassword('')
       onAccountChange(next)
     } catch (cause) {
-      setError(t('plaza.signInFailed', { error: String(cause) }))
+      setError(t(mode === 'login' ? 'plaza.signInFailed' : 'plaza.registerFailed', { error: String(cause) }))
     } finally {
-      setSigningIn(false)
+      setSubmitting(false)
     }
   }
 
-  async function openRegister() {
-    setRegisterNotice(null)
-    try {
-      const action = await invoke<'opened' | 'openManually'>('open_external_url', { url: account.register_url })
-      if (action === 'openManually') setRegisterNotice(t('plaza.openManually', { url: account.register_url }))
-    } catch (cause) {
-      setRegisterNotice(t('plaza.openFailed', { error: String(cause) }))
-    }
+  function switchMode(next: 'login' | 'register') {
+    setMode(next)
+    setError(null)
+    setPassword('')
   }
 
   return (
@@ -74,26 +76,57 @@ export function PlazaSignInPanel({
         </span>
         <div className="min-w-0">
           <h2 id={`${formId}-title`} className="text-base font-semibold text-[var(--app-text)]">
-            {t('plaza.signInTitle')}
+            {t(mode === 'login' ? 'plaza.signInTitle' : 'plaza.registerTitle')}
           </h2>
-          <p className="mt-1 text-xs leading-5 text-[var(--app-secondary)]">{t('plaza.signInBody')}</p>
+          <p className="mt-1 text-xs leading-5 text-[var(--app-secondary)]">
+            {t(mode === 'login' ? 'plaza.signInBody' : 'plaza.registerBody', { server: account.server_url })}
+          </p>
         </div>
       </header>
 
       <div className="px-6 py-5">
-        <form className="space-y-4" onSubmit={(event) => { void signIn(event) }} noValidate>
-          <label className="block">
-            <span className="mb-1.5 block text-xs font-medium text-[var(--app-text)]">{t('plaza.identity')}</span>
-            <input
-              value={identity}
-              onChange={(event) => setIdentity(event.target.value)}
-              autoComplete="username"
-              maxLength={254}
-              disabled={signingIn}
-              autoFocus
-              className={plazaInputClass}
-            />
-          </label>
+        <form className="space-y-4" onSubmit={(event) => { void submit(event) }} noValidate>
+          {mode === 'login' ? (
+            <label className="block">
+              <span className="mb-1.5 block text-xs font-medium text-[var(--app-text)]">{t('plaza.identity')}</span>
+              <input
+                value={identity}
+                onChange={(event) => setIdentity(event.target.value)}
+                autoComplete="username"
+                maxLength={254}
+                disabled={submitting}
+                autoFocus
+                className={plazaInputClass}
+              />
+            </label>
+          ) : (
+            <>
+              <label className="block">
+                <span className="mb-1.5 block text-xs font-medium text-[var(--app-text)]">{t('plaza.registerEmail')}</span>
+                <input
+                  type="email"
+                  value={email}
+                  onChange={(event) => setEmail(event.target.value)}
+                  autoComplete="email"
+                  maxLength={254}
+                  disabled={submitting}
+                  autoFocus
+                  className={plazaInputClass}
+                />
+              </label>
+              <label className="block">
+                <span className="mb-1.5 block text-xs font-medium text-[var(--app-text)]">{t('plaza.registerUsername')}</span>
+                <input
+                  value={username}
+                  onChange={(event) => setUsername(event.target.value)}
+                  autoComplete="nickname"
+                  maxLength={64}
+                  disabled={submitting}
+                  className={plazaInputClass}
+                />
+              </label>
+            </>
+          )}
           <label className="block">
             <span className="mb-1.5 block text-xs font-medium text-[var(--app-text)]">{t('plaza.password')}</span>
             <span className="relative block">
@@ -101,8 +134,8 @@ export function PlazaSignInPanel({
                 type={showPassword ? 'text' : 'password'}
                 value={password}
                 onChange={(event) => setPassword(event.target.value)}
-                autoComplete="current-password"
-                disabled={signingIn}
+                autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+                disabled={submitting}
                 className={`${plazaInputClass} pr-10`}
               />
               <button
@@ -125,35 +158,37 @@ export function PlazaSignInPanel({
           )}
 
           <button type="submit" disabled={!canSubmit} className={`${plazaPrimaryBtnClass} w-full`}>
-            {signingIn && <Loader2 className="h-4 w-4 animate-spin" />}
-            <span>{t(signingIn ? 'plaza.signingIn' : 'plaza.signIn')}</span>
+            {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
+            <span>
+              {t(
+                mode === 'login'
+                  ? (submitting ? 'plaza.signingIn' : 'plaza.signIn')
+                  : (submitting ? 'plaza.registering' : 'plaza.registerSubmit'),
+              )}
+            </span>
           </button>
           <p className="text-xs leading-5 text-[var(--app-secondary)]">{t('plaza.passwordNotice')}</p>
         </form>
 
         <div className="mt-5 space-y-2 border-t border-[var(--app-stroke)] pt-4 text-xs">
           <p className="flex flex-wrap items-center gap-x-2 text-[var(--app-secondary)]">
-            <span>{t('plaza.noAccount')}</span>
+            <span>{t(mode === 'login' ? 'plaza.noAccount' : 'plaza.haveAccount')}</span>
             <button
               type="button"
-              onClick={() => { void openRegister() }}
+              onClick={() => switchMode(mode === 'login' ? 'register' : 'login')}
               className="inline-flex items-center gap-1 font-medium text-[var(--app-accent)] underline-offset-2 hover:underline"
             >
-              <span>{t('plaza.register')}</span>
-              <ExternalLink className="h-3 w-3" aria-hidden="true" />
+              <span>{t(mode === 'login' ? 'plaza.register' : 'plaza.signIn')}</span>
             </button>
           </p>
-          {registerNotice && (
-            <p role="status" className="break-all text-xs text-[var(--app-secondary)]">{registerNotice}</p>
-          )}
-          <p className="leading-5 text-[var(--app-secondary)]">{t('plaza.wechatHint')}</p>
+          <p className="leading-5 text-[var(--app-secondary)]">{t('plaza.selfHostedHint', { server: account.server_url })}</p>
         </div>
       </div>
     </section>
   )
 }
 
-/** 已登录时显示在页头的账号栏。 */
+/** Signed-in account bar in the Hive Plaza header. */
 export function PlazaAccountBar({
   account,
   verifying,

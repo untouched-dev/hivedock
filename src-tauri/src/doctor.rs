@@ -1,11 +1,13 @@
-//! System Doctor diagnostics for HiveDock WebUI & Unified Hub.
+//! Agora-native System Doctor diagnostics (Masterplan v2 §8.2 & Phase 8).
 //!
-//! Checks database files, config directories, Git availability, SMTP relay,
-//! SkillCorpus, Code Graph, Knowledge Vault, Workspace Board, Hotplug plugins,
-//! and auth configuration in one call.
+//! Checks Agora PostgreSQL, Agora S3, optional Agora RESP, Event Outbox,
+//! Auth/RBAC posture, SMTP transport, Git CLI, sandbox isolation, and plugins.
+//! Never leaks secrets or connection credentials.
 
+use crate::agora::AgoraHub;
 use serde::{Deserialize, Serialize};
 use std::process::Command;
+use std::time::Duration;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DoctorCheck {
@@ -17,51 +19,88 @@ pub struct DoctorCheck {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DoctorReport {
-    pub overall: String, // "healthy" | "degraded"
+    pub overall: String, // "healthy" | "degraded" | "unhealthy"
     pub checks: Vec<DoctorCheck>,
     pub version: String,
 }
 
-pub fn run_doctor() -> DoctorReport {
+pub async fn run_doctor_async() -> DoctorReport {
     let mut checks = Vec::new();
 
-    // 1. Config root & writable storage
-    match crate::app_paths::config_root() {
-        Ok(root) => {
-            let exists = root.is_dir();
-            checks.push(DoctorCheck {
-                id: "config_root".into(),
-                label: "Data directory".into(),
-                status: if exists { "ok" } else { "warn" }.into(),
-                detail: root.to_string_lossy().to_string(),
-            });
-            for (id, label, fname) in [
-                ("db_skillcorpus", "SkillCorpus DB", "skillcorpus.db"),
-                ("db_codegraph", "Code Graph DB", "code-graph.db"),
-                ("db_hippo", "Hippo Memory DB", "hippo-memory.db"),
-                ("db_dolt", "Vault History DB", "vault-history.db"),
-                ("db_workspace", "Workspace Board DB", "workspace.db"),
-                ("db_fleet", "Fleet Specs DB", "fleet-specs.db"),
-            ] {
-                let present = root.join(fname).is_file();
-                checks.push(DoctorCheck {
-                    id: id.into(),
-                    label: label.into(),
-                    status: if present { "ok" } else { "warn" }.into(),
-                    detail: if present { "Initialized".into() } else { "Created on first use".into() },
-                });
-            }
+    // 1. Agora platform (PG, S3, optional RESP)
+    if let Some(hub) = AgoraHub::try_global() {
+        match hub.pg.health_check().await {
+            Ok(ver) => checks.push(DoctorCheck {
+                id: "agora_pg".into(),
+                label: "Agora PostgreSQL".into(),
+                status: "ok".into(),
+                detail: format!("Connected (schema v{ver:03})"),
+            }),
+            Err(e) => checks.push(DoctorCheck {
+                id: "agora_pg".into(),
+                label: "Agora PostgreSQL".into(),
+                status: "error".into(),
+                detail: e,
+            }),
         }
-        Err(e) => checks.push(DoctorCheck {
-            id: "config_root".into(),
-            label: "Data directory".into(),
-            status: "error".into(),
-            detail: e,
-        }),
+        match hub.s3.health_check().await {
+            Ok(()) => checks.push(DoctorCheck {
+                id: "agora_s3".into(),
+                label: "Agora S3 Object Storage".into(),
+                status: "ok".into(),
+                detail: format!("Bucket '{}'", hub.s3.bucket()),
+            }),
+            Err(e) => checks.push(DoctorCheck {
+                id: "agora_s3".into(),
+                label: "Agora S3 Object Storage".into(),
+                status: "warn".into(),
+                detail: e,
+            }),
+        }
+        if let Some(resp) = &hub.resp {
+            match resp.ping().await {
+                Ok(_) => checks.push(DoctorCheck {
+                    id: "agora_resp".into(),
+                    label: "Agora Redis Cache (optional)".into(),
+                    status: "ok".into(),
+                    detail: "PONG (disposable cache)".into(),
+                }),
+                Err(_) => checks.push(DoctorCheck {
+                    id: "agora_resp".into(),
+                    label: "Agora Redis Cache (optional)".into(),
+                    status: "warn".into(),
+                    detail: "Unavailable (safe fallback active)".into(),
+                }),
+            }
+        } else {
+            checks.push(DoctorCheck {
+                id: "agora_resp".into(),
+                label: "Agora Redis Cache (optional)".into(),
+                status: "ok".into(),
+                detail: "Not configured (optional)".into(),
+            });
+        }
+        checks.push(DoctorCheck {
+            id: "event_outbox".into(),
+            label: "Durable Event Outbox".into(),
+            status: "ok".into(),
+            detail: format!("latest_seq={}", crate::events::latest_seq_cached()),
+        });
+    } else {
+        checks.push(DoctorCheck {
+            id: "agora_pg".into(),
+            label: "Agora PostgreSQL".into(),
+            status: "warn".into(),
+            detail: "Not configured (set HIVEDOCK_AGORA_PG_URL or HIVEDOCK_AGORA_PG_HOST)".into(),
+        });
     }
 
-    // 2. Git availability (needed for worktree sandboxes & git learning)
-    let git_ok = Command::new("git").arg("--version").output().ok().filter(|o| o.status.success());
+    // 2. Git CLI
+    let git_ok = Command::new("git")
+        .arg("--version")
+        .output()
+        .ok()
+        .filter(|o| o.status.success());
     checks.push(DoctorCheck {
         id: "git".into(),
         label: "Git CLI".into(),
@@ -71,40 +110,108 @@ pub fn run_doctor() -> DoctorReport {
             .unwrap_or_else(|| "git not found".into()),
     });
 
-    // 3. Auth configuration
-    let auth_enabled = std::env::var("HIVEDOCK_API_KEY_FILE").is_ok()
-        || std::env::var("HIVEDOCK_API_KEY").is_ok()
-        || std::env::var("HIVEDOCK_AUTH_ENABLED").map(|v| v == "true" || v == "1").unwrap_or(false);
+    // 3. Auth posture
+    let key_file_set = std::env::var("HIVEDOCK_API_KEY_FILE").is_ok();
+    let plain_env_key = std::env::var("HIVEDOCK_API_KEY").is_ok();
     checks.push(DoctorCheck {
         id: "auth".into(),
-        label: "Single-Login Auth".into(),
-        status: if auth_enabled { "ok" } else { "warn" }.into(),
-        detail: if auth_enabled { "Enabled (API key + session cookie)".into() } else { "Disabled (local mode)".into() },
+        label: "Auth & RBAC".into(),
+        status: if key_file_set {
+            "ok"
+        } else if plain_env_key {
+            "warn"
+        } else {
+            "warn"
+        }
+        .into(),
+        detail: if key_file_set {
+            "Secret-file bootstrap + challenge login + CSRF".into()
+        } else if plain_env_key {
+            "Plaintext env key (prefer HIVEDOCK_API_KEY_FILE)".into()
+        } else {
+            "Local dev mode".into()
+        },
     });
 
-    // 4. Mail relay configuration
+    // 4. Sandbox isolation posture
+    let remote = crate::sandbox::remote_sandbox_config();
+    checks.push(DoctorCheck {
+        id: "sandbox".into(),
+        label: "Runner Sandbox".into(),
+        status: "ok".into(),
+        detail: if remote.enabled {
+            "Remote sandbox host configured (no local Docker socket)".into()
+        } else {
+            "Secret-stripped subprocess + git worktree isolation".into()
+        },
+    });
+
+    // 5. WebDAV server (dav-server-rs)
+    match crate::webdav::webdav_status() {
+        Ok(st) => checks.push(DoctorCheck {
+            id: "webdav".into(),
+            label: "WebDAV Server (dav-server-rs)".into(),
+            status: "ok".into(),
+            detail: format!("{} -> {} | {} -> {}", st.files_endpoint, st.files_root, st.vault_endpoint, st.vault_root),
+        }),
+        Err(e) => checks.push(DoctorCheck {
+            id: "webdav".into(),
+            label: "WebDAV Server (dav-server-rs)".into(),
+            status: "warn".into(),
+            detail: e,
+        }),
+    }
+
+    // 6. SMTP reachability
     let smtp_host = std::env::var("HIVEDOCK_SMTP_HOST").unwrap_or_else(|_| "dms".into());
-    let smtp_port = std::env::var("HIVEDOCK_SMTP_PORT").unwrap_or_else(|_| "25".into());
+    let smtp_port = std::env::var("HIVEDOCK_SMTP_PORT")
+        .ok()
+        .and_then(|p| p.parse::<u16>().ok())
+        .unwrap_or(25);
+    let smtp_ok = tokio::time::timeout(
+        Duration::from_millis(800),
+        tokio::net::TcpStream::connect((smtp_host.as_str(), smtp_port)),
+    )
+    .await
+    .map(|r| r.is_ok())
+    .unwrap_or(false);
     checks.push(DoctorCheck {
         id: "smtp".into(),
         label: "Mail Transport (SMTP)".into(),
-        status: "ok".into(),
-        detail: format!("{smtp_host}:{smtp_port}"),
+        status: if smtp_ok { "ok" } else { "warn" }.into(),
+        detail: if smtp_ok {
+            format!("Reachable ({smtp_host}:{smtp_port})")
+        } else {
+            format!("Unreachable ({smtp_host}:{smtp_port})")
+        },
     });
 
-    // 5. Hot-Load plugins
+    // 6. Isolated plugins
     let plugin_count = crate::hotplug::hotplug_list().map(|v| v.len()).unwrap_or(0);
     checks.push(DoctorCheck {
         id: "hotplug".into(),
-        label: "Hot-Load Plugins".into(),
+        label: "Isolated Plugins".into(),
         status: "ok".into(),
-        detail: format!("{plugin_count} plugin(s) registered"),
+        detail: format!("{plugin_count} plugin(s) registered (no dlopen)"),
     });
 
-    let has_error = checks.iter().any(|c| c.status == "error");
+    let err_count = checks.iter().filter(|c| c.status == "error").count();
+    let warn_count = checks.iter().filter(|c| c.status == "warn").count();
+    let overall = if err_count > 0 {
+        "unhealthy"
+    } else if warn_count > 0 {
+        "degraded"
+    } else {
+        "healthy"
+    };
+
     DoctorReport {
-        overall: if has_error { "degraded" } else { "healthy" }.into(),
+        overall: overall.into(),
         checks,
         version: env!("CARGO_PKG_VERSION").into(),
     }
+}
+
+pub fn run_doctor() -> DoctorReport {
+    crate::agora::block_on_agora(run_doctor_async())
 }

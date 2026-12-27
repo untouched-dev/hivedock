@@ -635,12 +635,12 @@ impl Remote for WebDav {
                     self.mkcol()?;
                     continue;
                 }
-                401 => return Err("WebDAV 服务端拒绝了用户名或密码（HTTP 401）".into()),
+                401 => return Err("WebDAV server rejected username or password (HTTP 401)".into()),
                 status => {
                     return Err(format!(
-                        "写入 WebDAV 信封失败：HTTP {status}{}",
+                        "WebDAV write failed: HTTP {status}{}",
                         if status == 403 {
-                            "（目录不存在，或该账号没有写入权限）"
+                            " (directory missing or permission denied)"
                         } else {
                             ""
                         }

@@ -403,7 +403,10 @@ mod tests;
 
 use adapters::*;
 use observation::*;
-pub(crate) use adapters::memory_configuration;
+pub(crate) use adapters::{
+    memory_configuration, remove_claude_cli_json_entry, remove_codex_toml_entry,
+    write_claude_cli_json_entry, write_codex_toml_entry,
+};
 pub(crate) use observation::{
     disable_observation_after_argument_error, has_probe_observations, lock_observation_writes,
     prepare_memory_observation_install, publish_probe_candidate, relay_launch,

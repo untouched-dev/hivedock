@@ -455,9 +455,139 @@ pub(super) fn remove_json_entry(agent: &str, name: &str) -> Result<(), String> {
     .map_err(|error| format!("写入 {} 失败：{error}", path.display()))
 }
 
+fn write_codex_toml_entry_at(
+    path: &Path,
+    name: &str,
+    command: &str,
+    args: &[String],
+    env: &BTreeMap<String, String>,
+    legacy_names: &[&str],
+) -> Result<(), String> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(format!("读取 Codex MCP 配置 {} 失败：{error}", path.display())),
+    };
+    let mut table: toml::Table = if text.trim().is_empty() {
+        toml::Table::new()
+    } else {
+        text.parse::<toml::Table>()
+            .map_err(|_| format!("Codex MCP 配置 {} TOML 损坏，未修改文件", path.display()))?
+    };
+    let servers_val = table
+        .entry("mcp_servers".to_string())
+        .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+    let servers = servers_val
+        .as_table_mut()
+        .ok_or_else(|| "Codex mcp_servers 必须是表".to_string())?;
+    for legacy in legacy_names {
+        servers.remove(*legacy);
+    }
+    let mut entry_table = toml::Table::new();
+    entry_table.insert("command".to_string(), toml::Value::String(command.to_string()));
+    entry_table.insert(
+        "args".to_string(),
+        toml::Value::Array(args.iter().cloned().map(toml::Value::String).collect()),
+    );
+    if !env.is_empty() {
+        let mut env_table = toml::Table::new();
+        for (k, v) in env {
+            env_table.insert(k.clone(), toml::Value::String(v.clone()));
+        }
+        entry_table.insert("env".to_string(), toml::Value::Table(env_table));
+    }
+    servers.insert(name.to_string(), toml::Value::Table(entry_table));
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    let rendered = toml::to_string_pretty(&table).map_err(|error| error.to_string())?;
+    std::fs::write(path, rendered)
+        .map_err(|error| format!("写入 {} 失败：{error}", path.display()))
+}
+
+fn remove_codex_toml_entry_at(
+    path: &Path,
+    name: &str,
+    legacy_names: &[&str],
+) -> Result<(), String> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("读取 Codex MCP 配置 {} 失败：{error}", path.display())),
+    };
+    let mut table = text
+        .parse::<toml::Table>()
+        .map_err(|_| format!("Codex MCP 配置 {} TOML 损坏，未修改文件", path.display()))?;
+    if let Some(servers) = table.get_mut("mcp_servers").and_then(toml::Value::as_table_mut) {
+        servers.remove(name);
+        for legacy in legacy_names {
+            servers.remove(*legacy);
+        }
+    }
+    let rendered = toml::to_string_pretty(&table).map_err(|error| error.to_string())?;
+    std::fs::write(path, rendered)
+        .map_err(|error| format!("写入 {} 失败：{error}", path.display()))
+}
+
+pub(crate) fn write_codex_toml_entry(
+    name: &str,
+    command: &str,
+    args: &[String],
+    env: &BTreeMap<String, String>,
+    legacy_names: &[&str],
+) -> Result<(), String> {
+    let path = codex_config_path().ok_or("无法定位 Codex MCP 配置")?;
+    write_codex_toml_entry_at(&path, name, command, args, env, legacy_names)
+}
+
+pub(crate) fn remove_codex_toml_entry(name: &str, legacy_names: &[&str]) -> Result<(), String> {
+    let path = codex_config_path().ok_or("无法定位 Codex MCP 配置")?;
+    remove_codex_toml_entry_at(&path, name, legacy_names)
+}
+
+pub(crate) fn write_claude_cli_json_entry(
+    name: &str,
+    value: &Value,
+    legacy_names: &[&str],
+) -> Result<(), String> {
+    let path = json_config_path("claude_cli")?.ok_or("无法定位 Claude Code MCP 配置")?;
+    let mut config = read_json_config(&path)?;
+    let servers = servers_map_mut(&mut config, "claude_cli")?;
+    for legacy in legacy_names {
+        servers.remove(*legacy);
+    }
+    servers.insert(name.to_string(), value.clone());
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    std::fs::write(
+        &path,
+        serde_json::to_string_pretty(&config).map_err(|error| error.to_string())?,
+    )
+    .map_err(|error| format!("写入 {} 失败：{error}", path.display()))
+}
+
+pub(crate) fn remove_claude_cli_json_entry(name: &str, legacy_names: &[&str]) -> Result<(), String> {
+    let path = json_config_path("claude_cli")?.ok_or("无法定位 Claude Code MCP 配置")?;
+    if !path.exists() {
+        return Ok(());
+    }
+    let mut config = read_json_config(&path)?;
+    let servers = servers_map_mut(&mut config, "claude_cli")?;
+    servers.remove(name);
+    for legacy in legacy_names {
+        servers.remove(*legacy);
+    }
+    std::fs::write(
+        &path,
+        serde_json::to_string_pretty(&config).map_err(|error| error.to_string())?,
+    )
+    .map_err(|error| format!("写入 {} 失败：{error}", path.display()))
+}
+
 /// claude/codex CLI 型装备：先移除旧配置再 add（覆盖式，与
 /// memory_mcp_install 一致）。Codex env 走 `--env K=V`，Claude 走 `-e K=V`；
-/// 远程走 `--transport`。
+/// 远程走 `--transport`。当 CLI 未安装时回退为直接读写 `~/.claude.json` / `~/.codex/config.toml`。
 pub(super) fn cli_equip(agent: &str, entry: &McpCatalogEntry) -> Result<(), String> {
     let cli = if agent.starts_with("codex") {
         "codex"
@@ -493,15 +623,21 @@ pub(super) fn cli_equip(agent: &str, entry: &McpCatalogEntry) -> Result<(), Stri
             args.push(format!("{key}: {value}"));
         }
     }
-    let output = run_agent_cli(cli, &args)?;
-    if !output.status.success() {
-        return Err(format!(
+    match run_agent_cli(cli, &args) {
+        Ok(output) if output.status.success() => Ok(()),
+        Ok(output) => Err(format!(
             "配置 {} MCP 失败：{}",
             agent_label(agent),
             cli_detail(&output)
-        ));
+        )),
+        Err(_) if agent == "claude_cli" => {
+            write_claude_cli_json_entry(&entry.name, &agent_entry_value(agent, entry), &[])
+        }
+        Err(_) if agent.starts_with("codex") => {
+            write_codex_toml_entry(&entry.name, &entry.command, &entry.args, &entry.env, &[])
+        }
+        Err(error) => Err(error),
     }
-    Ok(())
 }
 
 pub(super) fn apply_equip(agent: &str, entry: &McpCatalogEntry) -> Result<(), String> {
@@ -523,18 +659,78 @@ pub(super) fn apply_unequip(agent: &str, name: &str) -> Result<(), String> {
         } else {
             "claude"
         };
-        let output = run_agent_cli(cli, &["mcp".into(), "remove".into(), name.to_string()])?;
-        if !output.status.success() {
-            return Err(format!(
+        match run_agent_cli(cli, &["mcp".into(), "remove".into(), name.to_string()]) {
+            Ok(output) if output.status.success() => Ok(()),
+            Ok(output) => Err(format!(
                 "移除 {} MCP 失败：{}",
                 agent_label(agent),
                 cli_detail(&output)
-            ));
+            )),
+            Err(_) if agent == "claude_cli" => remove_claude_cli_json_entry(name, &[]),
+            Err(_) if agent.starts_with("codex") => remove_codex_toml_entry(name, &[]),
+            Err(error) => Err(error),
         }
-        Ok(())
     } else if agent == "dsh" {
         crate::dsh_mcp::remove_server(name)
     } else {
         remove_json_entry(agent, name)
+    }
+}
+
+#[cfg(test)]
+mod codex_toml_tests {
+    use super::*;
+
+    #[test]
+    fn codex_toml_write_and_remove_preserve_existing_sections() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let initial = r#"model = "auto"
+model_provider = "manifest"
+notify = ["/tmp/hook.sh"]
+
+[model_providers.manifest]
+name = "Manifest"
+base_url = "https://gateway.untouched.dev/v1"
+env_key = "MANIFEST_API_KEY"
+wire_api = "responses"
+"#;
+        std::fs::write(&path, initial).unwrap();
+        let mut env = BTreeMap::new();
+        env.insert("FOO".to_string(), "bar".to_string());
+        write_codex_toml_entry_at(
+            &path,
+            "hivedock-memory",
+            "/usr/local/bin/mcp-launcher",
+            &["--mcp-memory".to_string()],
+            &env,
+            &["agent-manager-memory"],
+        )
+        .unwrap();
+        let after_write: toml::Table = std::fs::read_to_string(&path).unwrap().parse().unwrap();
+        assert_eq!(after_write["model"].as_str(), Some("auto"));
+        assert_eq!(
+            after_write["model_providers"]["manifest"]["base_url"].as_str(),
+            Some("https://gateway.untouched.dev/v1")
+        );
+        assert_eq!(
+            after_write["notify"].as_array().unwrap()[0].as_str(),
+            Some("/tmp/hook.sh")
+        );
+        assert_eq!(
+            after_write["mcp_servers"]["hivedock-memory"]["command"].as_str(),
+            Some("/usr/local/bin/mcp-launcher")
+        );
+        assert_eq!(
+            after_write["mcp_servers"]["hivedock-memory"]["env"]["FOO"].as_str(),
+            Some("bar")
+        );
+        remove_codex_toml_entry_at(&path, "hivedock-memory", &["agent-manager-memory"]).unwrap();
+        let after_remove: toml::Table = std::fs::read_to_string(&path).unwrap().parse().unwrap();
+        assert_eq!(
+            after_remove["model_providers"]["manifest"]["base_url"].as_str(),
+            Some("https://gateway.untouched.dev/v1")
+        );
+        assert!(after_remove["mcp_servers"].as_table().unwrap().get("hivedock-memory").is_none());
     }
 }

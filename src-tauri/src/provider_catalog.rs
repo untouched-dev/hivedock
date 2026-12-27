@@ -129,10 +129,10 @@ fn seed_providers() -> Vec<ProviderConfig> {
             ApiFormat::OpenaiChat,
         ),
         seed(
-            "88api",
-            "88API 中转",
-            "https://api.88api.net",
-            ApiFormat::Anthropic,
+            "manifest",
+            "Manifest Gateway",
+            "https://gateway.untouched.dev",
+            ApiFormat::OpenaiChat,
         ),
         seed(
             "ollama",

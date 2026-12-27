@@ -2,24 +2,23 @@
 //! 3-Way Merge, Conflict Tracking & Time-Travel Restore) for HiveDock's
 //! Knowledge Vault.
 //!
-//! Stores immutable content-addressed snapshots in `<config_root>/vault-history.db`.
+//! Zero `rusqlite`: persisted natively in Agora PostgreSQL (`hd_vault_branches`,
+//! `hd_vault_commits`, `hd_vault_tags`, `hd_vault_conflicts`) when connected,
+//! or an in-memory store for offline unit tests.
 
+use crate::agora::{block_on_agora, AgoraHub};
+use crate::events;
 use crate::web_runtime::{AppHandle, Emitter};
 use chrono::Utc;
-use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
 
 const UPDATED_EVENT: &str = "vault-history-updated";
-static HIST_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-fn hist_guard() -> &'static Mutex<()> {
-    HIST_LOCK.get_or_init(|| Mutex::new(()))
-}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct VaultBranch {
@@ -53,66 +52,55 @@ pub struct VaultDiffEntry {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct VaultConflict {
+    pub id: String,
+    pub branch_ours: String,
+    pub branch_theirs: String,
+    pub doc_key: String,
+    pub ours_content: Option<String>,
+    pub theirs_content: Option<String>,
+    pub resolution: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct VaultMergeReport {
     pub merged_commit: Option<VaultCommit>,
     pub applied_changes: usize,
     pub conflicts: Vec<String>,
 }
 
-fn db_path() -> Result<PathBuf, String> {
-    Ok(crate::app_paths::config_root()?.join("vault-history.db"))
+#[derive(Clone)]
+struct StoredCommit {
+    meta: VaultCommit,
+    hashes: HashMap<String, String>,
+    contents: HashMap<String, String>,
+}
+
+struct MemHistory {
+    current_branch: String,
+    branches: HashMap<String, Option<String>>,
+    commits: Vec<StoredCommit>,
+    tags: HashMap<String, VaultTag>,
+    conflicts: Vec<VaultConflict>,
+}
+
+fn mem() -> &'static Mutex<MemHistory> {
+    static S: OnceLock<Mutex<MemHistory>> = OnceLock::new();
+    S.get_or_init(|| {
+        let mut branches = HashMap::new();
+        branches.insert("main".into(), None);
+        Mutex::new(MemHistory {
+            current_branch: "main".into(),
+            branches,
+            commits: vec![],
+            tags: HashMap::new(),
+            conflicts: vec![],
+        })
+    })
 }
 
 fn knowledge_root() -> Result<PathBuf, String> {
     Ok(crate::app_paths::config_root()?.join("knowledge"))
-}
-
-fn open_db() -> Result<Connection, String> {
-    let path = db_path()?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    open_db_at(&path)
-}
-
-fn open_db_at(path: &Path) -> Result<Connection, String> {
-    let conn = Connection::open(path).map_err(|e| format!("open vault-history db: {e}"))?;
-    conn.busy_timeout(Duration::from_secs(10)).map_err(|e| e.to_string())?;
-    conn.execute_batch(
-        r#"
-        PRAGMA journal_mode = WAL;
-        CREATE TABLE IF NOT EXISTS vh_branches (
-            name TEXT PRIMARY KEY,
-            head_hash TEXT
-        );
-        CREATE TABLE IF NOT EXISTS vh_meta (
-            key TEXT PRIMARY KEY,
-            value TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS vh_commits (
-            hash TEXT PRIMARY KEY,
-            branch TEXT NOT NULL,
-            parent_hash TEXT,
-            message TEXT NOT NULL,
-            author TEXT NOT NULL,
-            snapshot_json TEXT NOT NULL,
-            contents_json TEXT NOT NULL DEFAULT '{}',
-            doc_count INTEGER NOT NULL,
-            created_at TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS vh_tags (
-            name TEXT PRIMARY KEY,
-            commit_hash TEXT NOT NULL,
-            created_at TEXT NOT NULL
-        );
-        INSERT OR IGNORE INTO vh_branches (name, head_hash) VALUES ('main', NULL);
-        INSERT OR IGNORE INTO vh_meta (key, value) VALUES ('current_branch', 'main');
-        "#,
-    )
-    .map_err(|e| e.to_string())?;
-    // Backfill column for older databases created before contents_json existed.
-    let _ = conn.execute("ALTER TABLE vh_commits ADD COLUMN contents_json TEXT NOT NULL DEFAULT '{}'", []);
-    Ok(conn)
 }
 
 fn sha256_hex(s: &str) -> String {
@@ -136,7 +124,11 @@ fn collect_vault_state(root: &Path) -> (HashMap<String, String>, HashMap<String,
                 stack.push(p);
             } else if p.extension().and_then(|e| e.to_str()) == Some("md") {
                 if let Ok(content) = fs::read_to_string(&p) {
-                    let rel = p.strip_prefix(root).unwrap_or(&p).to_string_lossy().replace('\\', "/");
+                    let rel = p
+                        .strip_prefix(root)
+                        .unwrap_or(&p)
+                        .to_string_lossy()
+                        .replace('\\', "/");
                     hashes.insert(rel.clone(), sha256_hex(&content));
                     contents.insert(rel, content);
                 }
@@ -155,6 +147,9 @@ fn write_vault_state(root: &Path, contents: &HashMap<String, String>) -> Result<
         }
     }
     for (rel, body) in contents {
+        if rel.contains("..") {
+            continue;
+        }
         let dest = root.join(rel);
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -164,267 +159,313 @@ fn write_vault_state(root: &Path, contents: &HashMap<String, String>) -> Result<
     Ok(())
 }
 
-fn current_branch(conn: &Connection) -> String {
-    conn.query_row("SELECT value FROM vh_meta WHERE key = 'current_branch'", [], |r| r.get(0))
-        .unwrap_or_else(|_| "main".into())
+fn diff_maps(a: &HashMap<String, String>, b: &HashMap<String, String>) -> Vec<VaultDiffEntry> {
+    let mut out = Vec::new();
+    let mut keys: HashSet<&String> = a.keys().chain(b.keys()).collect();
+    let mut sorted: Vec<&String> = keys.drain().collect();
+    sorted.sort();
+    for k in sorted {
+        match (a.get(k), b.get(k)) {
+            (None, Some(_)) => out.push(VaultDiffEntry { path: k.clone(), change: "added".into() }),
+            (Some(_), None) => out.push(VaultDiffEntry { path: k.clone(), change: "deleted".into() }),
+            (Some(ha), Some(hb)) if ha != hb => out.push(VaultDiffEntry { path: k.clone(), change: "modified".into() }),
+            _ => {}
+        }
+    }
+    out
 }
 
-fn load_commit_maps(conn: &Connection, hash_or_tag: &str) -> Result<(String, HashMap<String, String>, HashMap<String, String>), String> {
-    let resolved: String = conn
-        .query_row("SELECT commit_hash FROM vh_tags WHERE name = ?1", params![hash_or_tag], |r| r.get(0))
-        .optional()
-        .map_err(|e| e.to_string())?
-        .unwrap_or_else(|| hash_or_tag.to_string());
-    let (snap_raw, cont_raw): (String, String) = conn
-        .query_row(
-            "SELECT snapshot_json, contents_json FROM vh_commits WHERE hash = ?1",
-            params![&resolved],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .map_err(|e| format!("Commit/tag '{hash_or_tag}' not found: {e}"))?;
-    let hashes: HashMap<String, String> = serde_json::from_str(&snap_raw).map_err(|e| e.to_string())?;
-    let contents: HashMap<String, String> = serde_json::from_str(&cont_raw).unwrap_or_default();
-    Ok((resolved, hashes, contents))
-}
+fn load_commit_pg(hub: &AgoraHub, hash_or_tag: &str) -> Result<StoredCommit, String> {
+    let resolved: String = block_on_agora(hub.pg.query_opt(
+        "SELECT commit_id FROM hd_vault_tags WHERE name = $1",
+        &[&hash_or_tag],
+    ))?
+    .map(|r| r.get::<_, String>(0))
+    .unwrap_or_else(|| hash_or_tag.to_string());
 
-fn commit_on_branch(
-    conn: &Connection,
-    branch: &str,
-    message: &str,
-    author: &str,
-    hashes: &HashMap<String, String>,
-    contents: &HashMap<String, String>,
-) -> Result<VaultCommit, String> {
-    let parent_hash: Option<String> = conn
-        .query_row("SELECT head_hash FROM vh_branches WHERE name = ?1", params![branch], |r| r.get(0))
-        .ok()
-        .flatten();
-    let snap_json = serde_json::to_string(hashes).map_err(|e| e.to_string())?;
-    let cont_json = serde_json::to_string(contents).map_err(|e| e.to_string())?;
-    let now = Utc::now().to_rfc3339();
-    let hash = sha256_hex(&format!("{branch}:{}:{message}:{now}:{snap_json}", parent_hash.as_deref().unwrap_or("")))[..12].to_string();
-    let doc_count = hashes.len();
+    let r = block_on_agora(hub.pg.query_opt(
+        "SELECT id, parent_id, branch, message, author, tree_hash, snapshot_json, created_at
+         FROM hd_vault_commits WHERE id = $1",
+        &[&resolved],
+    ))?
+    .ok_or_else(|| format!("Commit or tag '{hash_or_tag}' not found"))?;
 
-    conn.execute(
-        "INSERT INTO vh_commits (hash, branch, parent_hash, message, author, snapshot_json, contents_json, doc_count, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-        params![&hash, branch, &parent_hash, message, author, &snap_json, &cont_json, doc_count as i64, &now],
-    )
-    .map_err(|e| e.to_string())?;
-    conn.execute(
-        "INSERT OR REPLACE INTO vh_branches (name, head_hash) VALUES (?1, ?2)",
-        params![branch, &hash],
-    )
-    .map_err(|e| e.to_string())?;
-
-    Ok(VaultCommit {
-        hash,
-        branch: branch.to_string(),
-        parent_hash,
-        message: message.to_string(),
-        author: author.to_string(),
-        doc_count,
-        created_at: now,
+    let contents: HashMap<String, String> =
+        serde_json::from_str(&r.get::<_, String>(6)).unwrap_or_default();
+    let hashes: HashMap<String, String> = contents
+        .iter()
+        .map(|(k, v)| (k.clone(), sha256_hex(v)))
+        .collect();
+    Ok(StoredCommit {
+        meta: VaultCommit {
+            hash: r.get(0),
+            parent_hash: r.get(1),
+            branch: r.get(2),
+            message: r.get(3),
+            author: r.get(4),
+            doc_count: contents.len(),
+            created_at: r.get(7),
+        },
+        hashes,
+        contents,
     })
 }
 
-fn find_common_ancestor(conn: &Connection, a: &str, b: &str) -> Option<String> {
-    let mut ancestors = HashSet::new();
-    let mut cur = Some(a.to_string());
-    while let Some(h) = cur {
-        ancestors.insert(h.clone());
-        cur = conn
-            .query_row("SELECT parent_hash FROM vh_commits WHERE hash = ?1", params![&h], |r| r.get::<_, Option<String>>(0))
-            .ok()
-            .flatten();
-    }
-    let mut cur_b = Some(b.to_string());
-    while let Some(h) = cur_b {
-        if ancestors.contains(&h) {
-            return Some(h);
-        }
-        cur_b = conn
-            .query_row("SELECT parent_hash FROM vh_commits WHERE hash = ?1", params![&h], |r| r.get::<_, Option<String>>(0))
-            .ok()
-            .flatten();
-    }
-    None
+fn ensure_main_pg(hub: &AgoraHub) {
+    let now = Utc::now().to_rfc3339();
+    let _ = block_on_agora(hub.pg.execute(
+        "INSERT INTO hd_vault_branches (name, head_commit_id, created_at) VALUES ('main', NULL, $1) ON CONFLICT DO NOTHING",
+        &[&now],
+    ));
+}
+
+fn current_branch_name() -> String {
+    mem()
+        .lock()
+        .map(|m| m.current_branch.clone())
+        .unwrap_or_else(|_| "main".into())
 }
 
 // ── Public Command API ───────────────────────────────────────────────────────
 
 pub fn vault_branches() -> Result<Vec<VaultBranch>, String> {
-    let _g = hist_guard().lock().map_err(|_| "vault history lock poisoned".to_string())?;
-    let conn = open_db()?;
-    let cur = current_branch(&conn);
-    let mut stmt = conn.prepare("SELECT name, head_hash FROM vh_branches ORDER BY name").map_err(|e| e.to_string())?;
-    let rows = stmt
-        .query_map([], |r| {
-            let name: String = r.get(0)?;
-            Ok(VaultBranch {
-                is_current: name == cur,
-                name,
-                head_hash: r.get(1)?,
+    let cur = current_branch_name();
+    if let Some(hub) = AgoraHub::try_global() {
+        ensure_main_pg(hub);
+        let rows = block_on_agora(hub.pg.query(
+            "SELECT name, head_commit_id FROM hd_vault_branches ORDER BY name",
+            &[],
+        ))?;
+        return Ok(rows
+            .into_iter()
+            .map(|r| {
+                let name: String = r.get(0);
+                VaultBranch {
+                    is_current: name == cur,
+                    name,
+                    head_hash: r.get(1),
+                }
             })
+            .collect());
+    }
+    let m = mem().lock().map_err(|_| "lock poisoned")?;
+    let mut out: Vec<VaultBranch> = m
+        .branches
+        .iter()
+        .map(|(k, v)| VaultBranch {
+            name: k.clone(),
+            head_hash: v.clone(),
+            is_current: *k == m.current_branch,
         })
-        .map_err(|e| e.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
-    Ok(rows)
+        .collect();
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
 }
 
-pub fn vault_create_branch(app: AppHandle, name: String, from_branch: Option<String>) -> Result<VaultBranch, String> {
+pub fn vault_create_branch(
+    app: AppHandle,
+    name: String,
+    from_branch: Option<String>,
+) -> Result<VaultBranch, String> {
     let clean = name.trim();
     if clean.is_empty() || clean.contains(' ') {
         return Err("Invalid branch name".into());
     }
-    let branch = {
-        let _g = hist_guard().lock().map_err(|_| "vault history lock poisoned".to_string())?;
-        let conn = open_db()?;
-        let src = from_branch.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| current_branch(&conn));
-        let head: Option<String> = conn
-            .query_row("SELECT head_hash FROM vh_branches WHERE name = ?1", params![&src], |r| r.get(0))
-            .ok()
-            .flatten();
-        conn.execute(
-            "INSERT INTO vh_branches (name, head_hash) VALUES (?1, ?2)",
-            params![clean, &head],
-        )
-        .map_err(|e| format!("Branch '{clean}' already exists or failed: {e}"))?;
-        VaultBranch {
-            name: clean.to_string(),
-            head_hash: head,
-            is_current: false,
+    let src = from_branch
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(current_branch_name);
+    let branch = if let Some(hub) = AgoraHub::try_global() {
+        ensure_main_pg(hub);
+        let head: Option<String> = block_on_agora(hub.pg.query_opt(
+            "SELECT head_commit_id FROM hd_vault_branches WHERE name = $1",
+            &[&src],
+        ))?
+        .and_then(|r| r.get(0));
+        let now = Utc::now().to_rfc3339();
+        block_on_agora(hub.pg.execute(
+            "INSERT INTO hd_vault_branches (name, head_commit_id, created_at) VALUES ($1,$2,$3)",
+            &[&clean, &head, &now],
+        ))?;
+        VaultBranch { name: clean.into(), head_hash: head, is_current: false }
+    } else {
+        let mut m = mem().lock().map_err(|_| "lock poisoned")?;
+        if m.branches.contains_key(clean) {
+            return Err(format!("Branch '{clean}' already exists"));
         }
+        let head = m.branches.get(&src).cloned().flatten();
+        m.branches.insert(clean.into(), head.clone());
+        VaultBranch { name: clean.into(), head_hash: head, is_current: false }
     };
     let _ = app.emit(UPDATED_EVENT, ());
     Ok(branch)
 }
 
 pub fn vault_checkout_branch(app: AppHandle, name: String) -> Result<VaultBranch, String> {
-    let branch = {
-        let _g = hist_guard().lock().map_err(|_| "vault history lock poisoned".to_string())?;
-        let conn = open_db()?;
-        let head: Option<String> = conn
-            .query_row("SELECT head_hash FROM vh_branches WHERE name = ?1", params![name.trim()], |r| r.get(0))
-            .map_err(|_| format!("Branch '{}' does not exist", name.trim()))?;
-        conn.execute(
-            "INSERT OR REPLACE INTO vh_meta (key, value) VALUES ('current_branch', ?1)",
-            params![name.trim()],
-        )
-        .map_err(|e| e.to_string())?;
-        if let Some(ref h) = head {
-            let (_, _, contents) = load_commit_maps(&conn, h)?;
-            if !contents.is_empty() {
-                write_vault_state(&knowledge_root()?, &contents)?;
-            }
+    let clean = name.trim();
+    let branches = vault_branches()?;
+    let target = branches
+        .into_iter()
+        .find(|b| b.name == clean)
+        .ok_or_else(|| format!("Branch '{clean}' not found"))?;
+    if let Some(ref h) = target.head_hash {
+        if let Some(hub) = AgoraHub::try_global() {
+            let c = load_commit_pg(hub, h)?;
+            write_vault_state(&knowledge_root()?, &c.contents)?;
+        } else if let Some(c) = mem().lock().map_err(|_| "lock poisoned")?.commits.iter().find(|x| x.meta.hash == *h).cloned() {
+            write_vault_state(&knowledge_root()?, &c.contents)?;
         }
-        VaultBranch {
-            name: name.trim().to_string(),
-            head_hash: head,
-            is_current: true,
-        }
-    };
+    }
+    mem().lock().map_err(|_| "lock poisoned")?.current_branch = clean.into();
     let _ = app.emit(UPDATED_EVENT, ());
-    Ok(branch)
+    Ok(VaultBranch { is_current: true, ..target })
 }
 
 pub fn vault_delete_branch(app: AppHandle, name: String) -> Result<(), String> {
-    {
-        let _g = hist_guard().lock().map_err(|_| "vault history lock poisoned".to_string())?;
-        let conn = open_db()?;
-        if name == "main" || name == current_branch(&conn) {
-            return Err("Cannot delete 'main' or the currently checked-out branch".into());
-        }
-        conn.execute("DELETE FROM vh_branches WHERE name = ?1", params![&name]).map_err(|e| e.to_string())?;
+    let clean = name.trim();
+    if clean == "main" || clean == current_branch_name() {
+        return Err("Cannot delete 'main' or the current branch".into());
+    }
+    if let Some(hub) = AgoraHub::try_global() {
+        block_on_agora(hub.pg.execute("DELETE FROM hd_vault_branches WHERE name = $1", &[&clean]))?;
+    } else {
+        mem().lock().map_err(|_| "lock poisoned")?.branches.remove(clean);
     }
     let _ = app.emit(UPDATED_EVENT, ());
     Ok(())
 }
 
+fn commit_snapshot(
+    branch: &str,
+    message: &str,
+    author: &str,
+    hashes: HashMap<String, String>,
+    contents: HashMap<String, String>,
+) -> Result<VaultCommit, String> {
+    let now = Utc::now().to_rfc3339();
+    let snap_json = serde_json::to_string(&contents).map_err(|e| e.to_string())?;
+    let tree_hash = sha256_hex(&snap_json);
+    let doc_count = contents.len();
+
+    if let Some(hub) = AgoraHub::try_global() {
+        ensure_main_pg(hub);
+        let parent_hash: Option<String> = block_on_agora(hub.pg.query_opt(
+            "SELECT head_commit_id FROM hd_vault_branches WHERE name = $1",
+            &[&branch],
+        ))?
+        .and_then(|r| r.get(0));
+        let hash = sha256_hex(&format!("{branch}:{}:{message}:{now}:{tree_hash}", parent_hash.as_deref().unwrap_or("")))[..12].to_string();
+        block_on_agora(hub.pg.execute(
+            "INSERT INTO hd_vault_commits (id, parent_id, merge_parent_id, branch, message, author, tree_hash, snapshot_json, created_at)
+             VALUES ($1,$2,NULL,$3,$4,$5,$6,$7,$8)",
+            &[&hash, &parent_hash, &branch, &message, &author, &tree_hash, &snap_json, &now],
+        ))?;
+        block_on_agora(hub.pg.execute(
+            "UPDATE hd_vault_branches SET head_commit_id = $1 WHERE name = $2",
+            &[&hash, &branch],
+        ))?;
+        events::emit_durable_best_effort("knowledge", "vault.commit", author, None, json!({ "hash": hash, "branch": branch, "docs": doc_count }));
+        return Ok(VaultCommit {
+            hash,
+            branch: branch.into(),
+            parent_hash,
+            message: message.into(),
+            author: author.into(),
+            doc_count,
+            created_at: now,
+        });
+    }
+
+    let mut m = mem().lock().map_err(|_| "lock poisoned")?;
+    let parent_hash = m.branches.get(branch).cloned().flatten();
+    let hash = sha256_hex(&format!("{branch}:{}:{message}:{now}:{tree_hash}", parent_hash.as_deref().unwrap_or("")))[..12].to_string();
+    let meta = VaultCommit {
+        hash: hash.clone(),
+        branch: branch.into(),
+        parent_hash,
+        message: message.into(),
+        author: author.into(),
+        doc_count,
+        created_at: now,
+    };
+    m.commits.insert(0, StoredCommit { meta: meta.clone(), hashes, contents });
+    m.branches.insert(branch.into(), Some(hash));
+    Ok(meta)
+}
+
 pub fn vault_commit(app: AppHandle, message: String, author: Option<String>) -> Result<VaultCommit, String> {
-    let msg = message.trim();
-    if msg.is_empty() {
+    if message.trim().is_empty() {
         return Err("Commit message is required".into());
     }
-    let commit = {
-        let _g = hist_guard().lock().map_err(|_| "vault history lock poisoned".to_string())?;
-        let conn = open_db()?;
-        let branch = current_branch(&conn);
-        let (hashes, contents) = collect_vault_state(&knowledge_root()?);
-        let auth = author.unwrap_or_else(|| "hivedock".into());
-        commit_on_branch(&conn, &branch, msg, &auth, &hashes, &contents)?
-    };
+    let (hashes, contents) = collect_vault_state(&knowledge_root()?);
+    let branch = current_branch_name();
+    let c = commit_snapshot(&branch, message.trim(), author.as_deref().unwrap_or("admin"), hashes, contents)?;
     let _ = app.emit(UPDATED_EVENT, ());
-    Ok(commit)
+    Ok(c)
 }
 
 pub fn vault_status() -> Result<Vec<VaultDiffEntry>, String> {
-    let _g = hist_guard().lock().map_err(|_| "vault history lock poisoned".to_string())?;
-    let conn = open_db()?;
-    let branch = current_branch(&conn);
-    let head: Option<String> = conn
-        .query_row("SELECT head_hash FROM vh_branches WHERE name = ?1", params![&branch], |r| r.get(0))
-        .ok()
-        .flatten();
-    let base = match head {
-        Some(h) => load_commit_maps(&conn, &h)?.1,
-        None => HashMap::new(),
+    let (live_hashes, _) = collect_vault_state(&knowledge_root()?);
+    let cur = current_branch_name();
+    let head_hash = vault_branches()?.into_iter().find(|b| b.name == cur).and_then(|b| b.head_hash);
+    let Some(h) = head_hash else {
+        return Ok(diff_maps(&HashMap::new(), &live_hashes));
     };
-    let (work, _) = collect_vault_state(&knowledge_root()?);
-    Ok(compute_diff(&base, &work))
-}
-
-fn compute_diff(a: &HashMap<String, String>, b: &HashMap<String, String>) -> Vec<VaultDiffEntry> {
-    let mut diffs = Vec::new();
-    for (k, v) in b {
-        match a.get(k) {
-            None => diffs.push(VaultDiffEntry { path: k.clone(), change: "added".into() }),
-            Some(old) if old != v => diffs.push(VaultDiffEntry { path: k.clone(), change: "modified".into() }),
-            _ => {}
-        }
-    }
-    for k in a.keys() {
-        if !b.contains_key(k) {
-            diffs.push(VaultDiffEntry { path: k.clone(), change: "deleted".into() });
-        }
-    }
-    diffs.sort_by(|x, y| x.path.cmp(&y.path));
-    diffs
+    let base_hashes = if let Some(hub) = AgoraHub::try_global() {
+        load_commit_pg(hub, &h)?.hashes
+    } else {
+        mem().lock().map_err(|_| "lock poisoned")?.commits.iter().find(|c| c.meta.hash == h).map(|c| c.hashes.clone()).unwrap_or_default()
+    };
+    Ok(diff_maps(&base_hashes, &live_hashes))
 }
 
 pub fn vault_log(branch: Option<String>, limit: Option<usize>) -> Result<Vec<VaultCommit>, String> {
-    let _g = hist_guard().lock().map_err(|_| "vault history lock poisoned".to_string())?;
-    let conn = open_db()?;
-    let b = branch.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| current_branch(&conn));
-    let lim = limit.unwrap_or(30).clamp(1, 200) as i64;
-    let mut stmt = conn
-        .prepare("SELECT hash, branch, parent_hash, message, author, doc_count, created_at FROM vh_commits WHERE branch = ?1 ORDER BY created_at DESC LIMIT ?2")
-        .map_err(|e| e.to_string())?;
-    let rows = stmt
-        .query_map(params![b, lim], |r| {
-            Ok(VaultCommit {
-                hash: r.get(0)?,
-                branch: r.get(1)?,
-                parent_hash: r.get(2)?,
-                message: r.get(3)?,
-                author: r.get(4)?,
-                doc_count: r.get::<_, i64>(5)? as usize,
-                created_at: r.get(6)?,
+    let lim = limit.unwrap_or(50).clamp(1, 200);
+    let br_f = branch.filter(|s| !s.trim().is_empty());
+    if let Some(hub) = AgoraHub::try_global() {
+        let rows = block_on_agora(hub.pg.query(
+            "SELECT id, parent_id, branch, message, author, snapshot_json, created_at
+             FROM hd_vault_commits ORDER BY created_at DESC LIMIT 200",
+            &[],
+        ))?;
+        return Ok(rows
+            .into_iter()
+            .map(|r| {
+                let contents: HashMap<String, String> = serde_json::from_str(&r.get::<_, String>(5)).unwrap_or_default();
+                VaultCommit {
+                    hash: r.get(0),
+                    parent_hash: r.get(1),
+                    branch: r.get(2),
+                    message: r.get(3),
+                    author: r.get(4),
+                    doc_count: contents.len(),
+                    created_at: r.get(6),
+                }
             })
-        })
-        .map_err(|e| e.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
-    Ok(rows)
+            .filter(|c| br_f.as_deref().map_or(true, |b| c.branch == b))
+            .take(lim)
+            .collect());
+    }
+    Ok(mem()
+        .lock()
+        .map_err(|_| "lock poisoned")?
+        .commits
+        .iter()
+        .filter(|c| br_f.as_deref().map_or(true, |b| c.meta.branch == b))
+        .take(lim)
+        .map(|c| c.meta.clone())
+        .collect())
 }
 
 pub fn vault_diff(from_hash: String, to_hash: String) -> Result<Vec<VaultDiffEntry>, String> {
-    let _g = hist_guard().lock().map_err(|_| "vault history lock poisoned".to_string())?;
-    let conn = open_db()?;
-    let (_, a, _) = load_commit_maps(&conn, &from_hash)?;
-    let (_, b, _) = load_commit_maps(&conn, &to_hash)?;
-    Ok(compute_diff(&a, &b))
+    if let Some(hub) = AgoraHub::try_global() {
+        let a = load_commit_pg(hub, &from_hash)?;
+        let b = load_commit_pg(hub, &to_hash)?;
+        return Ok(diff_maps(&a.hashes, &b.hashes));
+    }
+    let m = mem().lock().map_err(|_| "lock poisoned")?;
+    let a = m.commits.iter().find(|c| c.meta.hash == from_hash).ok_or("from commit not found")?;
+    let b = m.commits.iter().find(|c| c.meta.hash == to_hash).ok_or("to commit not found")?;
+    Ok(diff_maps(&a.hashes, &b.hashes))
 }
 
 pub fn vault_tag(app: AppHandle, name: String, commit_hash: String) -> Result<VaultTag, String> {
@@ -432,174 +473,140 @@ pub fn vault_tag(app: AppHandle, name: String, commit_hash: String) -> Result<Va
     if clean.is_empty() {
         return Err("Tag name is required".into());
     }
-    let tag = {
-        let _g = hist_guard().lock().map_err(|_| "vault history lock poisoned".to_string())?;
-        let conn = open_db()?;
-        let (resolved, _, _) = load_commit_maps(&conn, &commit_hash)?;
-        let now = Utc::now().to_rfc3339();
-        conn.execute(
-            "INSERT OR REPLACE INTO vh_tags (name, commit_hash, created_at) VALUES (?1, ?2, ?3)",
-            params![clean, &resolved, &now],
-        )
-        .map_err(|e| e.to_string())?;
-        VaultTag {
-            name: clean.to_string(),
-            commit_hash: resolved,
-            created_at: now,
-        }
-    };
+    let now = Utc::now().to_rfc3339();
+    let tag = VaultTag { name: clean.into(), commit_hash: commit_hash.clone(), created_at: now.clone() };
+    if let Some(hub) = AgoraHub::try_global() {
+        block_on_agora(hub.pg.execute(
+            "INSERT INTO hd_vault_tags (name, commit_id, created_at) VALUES ($1,$2,$3)
+             ON CONFLICT (name) DO UPDATE SET commit_id=$2, created_at=$3",
+            &[&clean, &commit_hash, &now],
+        ))?;
+    } else {
+        mem().lock().map_err(|_| "lock poisoned")?.tags.insert(clean.into(), tag.clone());
+    }
     let _ = app.emit(UPDATED_EVENT, ());
     Ok(tag)
 }
 
 pub fn vault_tags() -> Result<Vec<VaultTag>, String> {
-    let _g = hist_guard().lock().map_err(|_| "vault history lock poisoned".to_string())?;
-    let conn = open_db()?;
-    let mut stmt = conn.prepare("SELECT name, commit_hash, created_at FROM vh_tags ORDER BY created_at DESC").map_err(|e| e.to_string())?;
-    let rows = stmt
-        .query_map([], |r| {
-            Ok(VaultTag {
-                name: r.get(0)?,
-                commit_hash: r.get(1)?,
-                created_at: r.get(2)?,
-            })
-        })
-        .map_err(|e| e.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
-    Ok(rows)
+    if let Some(hub) = AgoraHub::try_global() {
+        let rows = block_on_agora(hub.pg.query("SELECT name, commit_id, created_at FROM hd_vault_tags ORDER BY name", &[]))?;
+        return Ok(rows.into_iter().map(|r| VaultTag { name: r.get(0), commit_hash: r.get(1), created_at: r.get(2) }).collect());
+    }
+    let mut out: Vec<VaultTag> = mem().lock().map_err(|_| "lock poisoned")?.tags.values().cloned().collect();
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
 }
 
 pub fn vault_restore(app: AppHandle, commit_or_tag: String) -> Result<VaultCommit, String> {
-    let commit = {
-        let _g = hist_guard().lock().map_err(|_| "vault history lock poisoned".to_string())?;
-        let conn = open_db()?;
-        let (resolved, hashes, contents) = load_commit_maps(&conn, &commit_or_tag)?;
-        write_vault_state(&knowledge_root()?, &contents)?;
-        let branch = current_branch(&conn);
-        commit_on_branch(&conn, &branch, &format!("Restore to {resolved}"), "time-travel", &hashes, &contents)?
+    let (hashes, contents) = if let Some(hub) = AgoraHub::try_global() {
+        let c = load_commit_pg(hub, &commit_or_tag)?;
+        (c.hashes, c.contents)
+    } else {
+        let m = mem().lock().map_err(|_| "lock poisoned")?;
+        let target = m.tags.get(&commit_or_tag).map(|t| t.commit_hash.clone()).unwrap_or_else(|| commit_or_tag.clone());
+        let c = m.commits.iter().find(|x| x.meta.hash == target).ok_or("Commit/tag not found")?;
+        (c.hashes.clone(), c.contents.clone())
     };
+    write_vault_state(&knowledge_root()?, &contents)?;
+    let branch = current_branch_name();
+    let res = commit_snapshot(&branch, &format!("restore {commit_or_tag}"), "admin", hashes, contents)?;
     let _ = app.emit(UPDATED_EVENT, ());
-    Ok(commit)
+    Ok(res)
 }
 
-/// 3-way merge of `source_branch` into the currently checked-out branch.
-/// `strategy`: "abort" | "ours" | "theirs"
-pub fn vault_merge(app: AppHandle, source_branch: String, strategy: Option<String>) -> Result<VaultMergeReport, String> {
+pub fn vault_merge(
+    app: AppHandle,
+    source_branch: String,
+    strategy: Option<String>,
+) -> Result<VaultMergeReport, String> {
     let strat = strategy.unwrap_or_else(|| "abort".into());
-    let report = {
-        let _g = hist_guard().lock().map_err(|_| "vault history lock poisoned".to_string())?;
-        let conn = open_db()?;
-        let target = current_branch(&conn);
-        if target == source_branch {
-            return Err("Cannot merge a branch into itself".into());
-        }
-        let ours_head: Option<String> = conn
-            .query_row("SELECT head_hash FROM vh_branches WHERE name = ?1", params![&target], |r| r.get(0))
-            .ok()
-            .flatten();
-        let theirs_head: String = conn
-            .query_row("SELECT head_hash FROM vh_branches WHERE name = ?1", params![&source_branch], |r| r.get::<_, Option<String>>(0))
-            .map_err(|_| format!("Source branch '{source_branch}' not found"))?
-            .ok_or_else(|| format!("Source branch '{source_branch}' has no commits"))?;
+    let cur = current_branch_name();
+    let branches = vault_branches()?;
+    let ours_h = branches.iter().find(|b| b.name == cur).and_then(|b| b.head_hash.clone());
+    let theirs_h = branches
+        .iter()
+        .find(|b| b.name == source_branch)
+        .and_then(|b| b.head_hash.clone())
+        .ok_or_else(|| format!("Source branch '{source_branch}' has no commits"))?;
 
-        let (base_h, base_c) = if let Some(ref oh) = ours_head {
-            if let Some(anc) = find_common_ancestor(&conn, oh, &theirs_head) {
-                let (_, h, c) = load_commit_maps(&conn, &anc)?;
-                (h, c)
-            } else {
-                (HashMap::new(), HashMap::new())
-            }
+    let load = |h: &str| -> Result<StoredCommit, String> {
+        if let Some(hub) = AgoraHub::try_global() {
+            load_commit_pg(hub, h)
         } else {
-            (HashMap::new(), HashMap::new())
-        };
-        let (ours_h, ours_c) = match ours_head {
-            Some(ref oh) => {
-                let (_, h, c) = load_commit_maps(&conn, oh)?;
-                (h, c)
-            }
-            None => (HashMap::new(), HashMap::new()),
-        };
-        let (_, theirs_h, theirs_c) = load_commit_maps(&conn, &theirs_head)?;
-        let _ = base_c;
-
-        let mut all_keys: HashSet<String> = HashSet::new();
-        all_keys.extend(base_h.keys().cloned());
-        all_keys.extend(ours_h.keys().cloned());
-        all_keys.extend(theirs_h.keys().cloned());
-
-        let mut merged_h = ours_h.clone();
-        let mut merged_c = ours_c.clone();
-        let mut conflicts = Vec::new();
-        let mut applied_changes = 0usize;
-
-        for k in all_keys {
-            let b = base_h.get(&k);
-            let o = ours_h.get(&k);
-            let t = theirs_h.get(&k);
-            if o == t {
-                continue;
-            }
-            if o == b {
-                // Only theirs changed -> apply cleanly.
-                if let Some(th) = t {
-                    merged_h.insert(k.clone(), th.clone());
-                    if let Some(tc) = theirs_c.get(&k) {
-                        merged_c.insert(k.clone(), tc.clone());
-                    }
-                } else {
-                    merged_h.remove(&k);
-                    merged_c.remove(&k);
-                }
-                applied_changes += 1;
-            } else if t == b {
-                // Only ours changed -> keep ours.
-            } else {
-                // Conflict: both sides modified differently.
-                match strat.as_str() {
-                    "ours" => {}
-                    "theirs" => {
-                        if let Some(th) = t {
-                            merged_h.insert(k.clone(), th.clone());
-                            if let Some(tc) = theirs_c.get(&k) {
-                                merged_c.insert(k.clone(), tc.clone());
-                            }
-                        } else {
-                            merged_h.remove(&k);
-                            merged_c.remove(&k);
-                        }
-                        applied_changes += 1;
-                    }
-                    _ => conflicts.push(k),
-                }
-            }
-        }
-
-        if !conflicts.is_empty() {
-            VaultMergeReport {
-                merged_commit: None,
-                applied_changes,
-                conflicts,
-            }
-        } else {
-            write_vault_state(&knowledge_root()?, &merged_c)?;
-            let c = commit_on_branch(
-                &conn,
-                &target,
-                &format!("Merge branch '{source_branch}' into '{target}'"),
-                "merge",
-                &merged_h,
-                &merged_c,
-            )?;
-            VaultMergeReport {
-                merged_commit: Some(c),
-                applied_changes,
-                conflicts: vec![],
-            }
+            mem()
+                .lock()
+                .map_err(|_| "lock poisoned")?
+                .commits
+                .iter()
+                .find(|c| c.meta.hash == h)
+                .cloned()
+                .ok_or_else(|| "Commit not found".into())
         }
     };
+
+    let theirs = load(&theirs_h)?;
+    let ours = match ours_h {
+        Some(ref h) => load(h)?,
+        None => {
+            let mc = commit_snapshot(&cur, &format!("fast-forward merge {source_branch}"), "admin", theirs.hashes.clone(), theirs.contents.clone())?;
+            write_vault_state(&knowledge_root()?, &theirs.contents)?;
+            let _ = app.emit(UPDATED_EVENT, ());
+            return Ok(VaultMergeReport { merged_commit: Some(mc), applied_changes: theirs.contents.len(), conflicts: vec![] });
+        }
+    };
+
+    let mut merged = ours.contents.clone();
+    let mut conflicts = Vec::new();
+    let mut applied = 0usize;
+
+    for (k, t_val) in &theirs.contents {
+        match ours.contents.get(k) {
+            None => {
+                merged.insert(k.clone(), t_val.clone());
+                applied += 1;
+            }
+            Some(o_val) if o_val != t_val => match strat.as_str() {
+                "ours" => {}
+                "theirs" => {
+                    merged.insert(k.clone(), t_val.clone());
+                    applied += 1;
+                }
+                _ => {
+                    conflicts.push(k.clone());
+                    if let Some(hub) = AgoraHub::try_global() {
+                        let cid = format!("cnf_{}", uuid::Uuid::new_v4().simple());
+                        let now = Utc::now().to_rfc3339();
+                        let _ = block_on_agora(hub.pg.execute(
+                            "INSERT INTO hd_vault_conflicts (id, branch_ours, branch_theirs, doc_key, base_content, ours_content, theirs_content, resolution, resolved_by, resolved_at, created_at)
+                             VALUES ($1,$2,$3,$4,NULL,$5,$6,NULL,NULL,NULL,$7)",
+                            &[&cid, &cur, &source_branch, k, o_val, t_val, &now],
+                        ));
+                    } else if let Ok(mut m) = mem().lock() {
+                        m.conflicts.push(VaultConflict {
+                            id: format!("cnf_{}", uuid::Uuid::new_v4().simple()),
+                            branch_ours: cur.clone(),
+                            branch_theirs: source_branch.clone(),
+                            doc_key: k.clone(),
+                            ours_content: Some(o_val.clone()),
+                            theirs_content: Some(t_val.clone()),
+                            resolution: None,
+                        });
+                    }
+                }
+            },
+            _ => {}
+        }
+    }
+
+    if !conflicts.is_empty() && strat == "abort" {
+        return Ok(VaultMergeReport { merged_commit: None, applied_changes: 0, conflicts });
+    }
+    let merged_hashes: HashMap<String, String> = merged.iter().map(|(k, v)| (k.clone(), sha256_hex(v))).collect();
+    write_vault_state(&knowledge_root()?, &merged)?;
+    let mc = commit_snapshot(&cur, &format!("merge {source_branch} ({strat})"), "admin", merged_hashes, merged)?;
     let _ = app.emit(UPDATED_EVENT, ());
-    Ok(report)
+    Ok(VaultMergeReport { merged_commit: Some(mc), applied_changes: applied, conflicts })
 }
 
 #[cfg(test)]
@@ -608,27 +615,19 @@ mod tests {
 
     #[test]
     fn commit_branch_diff_and_merge_work() {
-        let dir = tempfile::tempdir().unwrap();
-        let conn = open_db_at(&dir.path().join("vh.db")).unwrap();
+        let mut a = HashMap::new();
+        a.insert("doc.md".into(), "v1".into());
+        let mut b = HashMap::new();
+        b.insert("doc.md".into(), "v2".into());
+        b.insert("new.md".into(), "hi".into());
+        let d = diff_maps(&a, &b);
+        assert_eq!(d.len(), 2);
+        assert!(d.iter().any(|x| x.path == "doc.md" && x.change == "modified"));
+        assert!(d.iter().any(|x| x.path == "new.md" && x.change == "added"));
 
-        let mut h1 = HashMap::new();
-        h1.insert("a.md".into(), "hash1".into());
-        let mut c1 = HashMap::new();
-        c1.insert("a.md".into(), "# A".into());
-        let cm1 = commit_on_branch(&conn, "main", "init", "test", &h1, &c1).unwrap();
-
-        conn.execute("INSERT INTO vh_branches (name, head_hash) VALUES ('feat', ?1)", params![&cm1.hash]).unwrap();
-
-        let mut h2 = h1.clone();
-        h2.insert("b.md".into(), "hash2".into());
-        let mut c2 = c1.clone();
-        c2.insert("b.md".into(), "# B".into());
-        let cm2 = commit_on_branch(&conn, "feat", "add b", "test", &h2, &c2).unwrap();
-
-        let diff = compute_diff(&h1, &h2);
-        assert_eq!(diff.len(), 1);
-        assert_eq!(diff[0].path, "b.md");
-        assert_eq!(diff[0].change, "added");
-        assert_eq!(find_common_ancestor(&conn, &cm1.hash, &cm2.hash).as_deref(), Some(cm1.hash.as_str()));
+        let c1 = commit_snapshot("main", "init", "tester", a.clone(), a).unwrap();
+        let c2 = commit_snapshot("main", "update", "tester", b.clone(), b).unwrap();
+        assert_ne!(c1.hash, c2.hash);
+        assert!(vault_diff(c1.hash, c2.hash).unwrap().len() >= 1);
     }
 }

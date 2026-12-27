@@ -72,6 +72,15 @@ export function ServerFilePickerHost() {
 
   useEffect(() => subscribeDialog(setReq), [])
 
+  useEffect(() => {
+    if (!req) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') resolveActiveDialog(null)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [req])
+
   const extensions = req
     ? req.filters.flatMap((f) => f.extensions).filter(Boolean)
     : []
@@ -83,7 +92,8 @@ export function ServerFilePickerHost() {
     try {
       const resp = await fetch('/api/fs/list', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'HiveDock' },
         body: JSON.stringify({
           path: targetPath || undefined,
           show_hidden: hidden,
@@ -123,7 +133,7 @@ export function ServerFilePickerHost() {
     if (req.mode === 'save') {
       const trimmed = filename.trim()
       if (!trimmed) {
-        setError('Please enter a filename.')
+        setError(t('filePicker.errFilename'))
         return
       }
       const target =
@@ -139,7 +149,7 @@ export function ServerFilePickerHost() {
       return
     }
     if (selected.length === 0) {
-      setError('Select a file first or upload one from your computer.')
+      setError(t('filePicker.errSelectFile'))
       return
     }
     resolveActiveDialog(req.multiple ? selected : selected[0])
@@ -177,7 +187,8 @@ export function ServerFilePickerHost() {
     try {
       const resp = await fetch('/api/fs/mkdir', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'HiveDock' },
         body: JSON.stringify({ parent: listing.current_path, name }),
       })
       const data = await resp.json()
@@ -199,7 +210,12 @@ export function ServerFilePickerHost() {
       for (const file of Array.from(files)) {
         form.append('file', file, file.name)
       }
-      const resp = await fetch('/api/fs/upload', { method: 'POST', body: form })
+      const resp = await fetch('/api/fs/upload', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'X-Requested-With': 'HiveDock' },
+        body: form,
+      })
       const data = await resp.json()
       if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`)
       const paths = (data.paths as string[]) || []
@@ -303,7 +319,7 @@ export function ServerFilePickerHost() {
               void loadDir(listing?.current_path, next)
             }}
             className="rounded-md p-1.5 text-[var(--app-secondary)] transition hover:bg-[var(--app-hover)] hover:text-[var(--app-text)]"
-            title={showHidden ? 'Hide dotfiles' : 'Show hidden files'}
+            title={showHidden ? t('filePicker.hideHidden') : t('filePicker.showHidden')}
           >
             {showHidden ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
           </button>

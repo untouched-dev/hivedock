@@ -40,7 +40,7 @@ export const McpLibrary = memo(function McpLibrary({ active = true, section = 's
   const { confirm, confirmDialog } = useConfirmDialog()
   const [equipmentOpen, setEquipmentOpen] = useState(false)
   useEffect(() => { setEquipmentOpen(false) }, [section])
-  const { mcpCatalog, mcpStatuses, mcpObservationStatuses, mcpObservationError, mcpStatusError: statusError, mcpStatusState, loadMcpCatalog, checkMcpStatuses, loadMcpObservationStatuses, setMcpObservation, dshBridge, loadDshBridge, setDshBridge, setDshBridgeFeatures, refreshMcpCallObservations, deleteMcpEntry, checkMemoryMcp, checkMemoryMcpRuntime } = useMcpFields('mcpCatalog', 'mcpStatuses', 'mcpObservationStatuses', 'mcpObservationError', 'mcpStatusError', 'mcpStatusState', 'loadMcpCatalog', 'checkMcpStatuses', 'loadMcpObservationStatuses', 'setMcpObservation', 'dshBridge', 'loadDshBridge', 'setDshBridge', 'setDshBridgeFeatures', 'refreshMcpCallObservations', 'deleteMcpEntry', 'checkMemoryMcp', 'checkMemoryMcpRuntime')
+  const { mcpCatalog, mcpStatuses, mcpObservationStatuses, mcpObservationError, mcpStatusError: statusError, mcpStatusState, loadMcpCatalog, checkMcpStatuses, loadMcpObservationStatuses, setMcpObservation, refreshMcpCallObservations, deleteMcpEntry, checkMemoryMcp, checkMemoryMcpRuntime } = useMcpFields('mcpCatalog', 'mcpStatuses', 'mcpObservationStatuses', 'mcpObservationError', 'mcpStatusError', 'mcpStatusState', 'loadMcpCatalog', 'checkMcpStatuses', 'loadMcpObservationStatuses', 'setMcpObservation', 'refreshMcpCallObservations', 'deleteMcpEntry', 'checkMemoryMcp', 'checkMemoryMcpRuntime')
 
   const [dashboardStats, setDashboardStats] = useState<McpDashboardStats | null>(null)
   const [dashboardError, setDashboardError] = useState(false)
@@ -94,7 +94,6 @@ export const McpLibrary = memo(function McpLibrary({ active = true, section = 's
       await Promise.all([
         checkMcpStatuses().catch(() => {}),
         loadMcpObservationStatuses().catch(() => {}),
-        loadDshBridge().catch(() => {}),
         loadDashboard(),
         checkMemoryMcp().catch(() => {}),
         checkMemoryMcpRuntime().catch(() => {}),
@@ -120,7 +119,7 @@ export const McpLibrary = memo(function McpLibrary({ active = true, section = 's
       setLoading(false)
       setBooting(false)
     }
-  }, [loadMcpCatalog, checkMcpStatuses, loadMcpObservationStatuses, loadDshBridge, refreshMcpCallObservations, checkMemoryMcp, checkMemoryMcpRuntime, loadDashboard])
+  }, [loadMcpCatalog, checkMcpStatuses, loadMcpObservationStatuses, refreshMcpCallObservations, checkMemoryMcp, checkMemoryMcpRuntime, loadDashboard])
 
   const refreshAfterConfigChange = useCallback(async () => {
     useMcpStore.getState().invalidateMcpStatuses()
@@ -143,7 +142,7 @@ export const McpLibrary = memo(function McpLibrary({ active = true, section = 's
       try {
         await Promise.all([
           loadDashboard(),
-          ...(section === 'services' ? [loadMcpObservationStatuses().catch(() => []), loadDshBridge().catch(() => {})] : []),
+          ...(section === 'services' ? [loadMcpObservationStatuses().catch(() => [])] : []),
         ])
       } finally { polling = false }
     }
@@ -158,7 +157,7 @@ export const McpLibrary = memo(function McpLibrary({ active = true, section = 's
       if (eventTimer !== undefined) clearTimeout(eventTimer)
       void unlisten.then(stop => stop())
     }
-  }, [active, section, loadDashboard, loadMcpObservationStatuses, loadDshBridge])
+  }, [active, section, loadDashboard, loadMcpObservationStatuses])
 
   useEffect(() => {
     if (!notice) return
@@ -196,9 +195,7 @@ export const McpLibrary = memo(function McpLibrary({ active = true, section = 's
   const statusOf = useCallback((name: string, agent: string) =>
     mcpStatuses.find((s) => s.name === name && s.agent === agent), [mcpStatuses])
   const observationOf = useCallback((name: string, agent: string) =>
-    mcpObservationStatuses.find((status) => status.name === name && status.agent === (agent === 'codex_desktop' ? 'codex_cli' : agent)), [mcpObservationStatuses])
-  const dshBridgeInstalled = dshBridge?.installed ?? false
-  const dshObservationEnabled = dshBridgeInstalled && (dshBridge?.features.observation ?? true)
+    mcpObservationStatuses.find((status) => status.name === name && status.agent === agent), [mcpObservationStatuses])
 
   async function changeAssignment(entry: McpCatalogEntry, agent: string, assigned: boolean, repair = false) {
     setBusyAssignment(`${entry.name}:${agent}`)
@@ -224,7 +221,7 @@ export const McpLibrary = memo(function McpLibrary({ active = true, section = 's
   }
 
   async function toggleObservation(name: string, agent: string, enabled: boolean) {
-    setBusyObservation(`${name}:${agent === 'codex_desktop' ? 'codex_cli' : agent}`)
+    setBusyObservation(`${name}:${agent}`)
     setObservationNotice(null)
     try {
       const result = await setMcpObservation(name, agent, enabled)
@@ -250,7 +247,7 @@ export const McpLibrary = memo(function McpLibrary({ active = true, section = 's
 
   /** 一键“卸载重装”观测：先还原直连配置，再以最新入口与观测组件重建 assignment。 */
   async function repairObservation(name: string, agent: string) {
-    setBusyObservation(`${name}:${agent === 'codex_desktop' ? 'codex_cli' : agent}`)
+    setBusyObservation(`${name}:${agent}`)
     setObservationNotice(null)
     try {
       await setMcpObservation(name, agent, false)
@@ -288,25 +285,6 @@ export const McpLibrary = memo(function McpLibrary({ active = true, section = 's
       setConfigBusy(false)
       await loadMcpObservationStatuses().catch(() => {})
       await checkMcpStatuses().catch(() => {})
-    }
-  }
-
-  async function toggleDshObservation(enabled: boolean) {
-    setBusyDshObservation(true)
-    setObservationNotice(null)
-    try {
-      if (!dshBridgeInstalled) {
-        // 未安装时开启观测 = 一键接入整个桥接插件；关闭则是天然无操作。
-        if (enabled) await setDshBridge(true)
-      } else {
-        const features = dshBridge?.features ?? { injection: true, observation: true, usage: true, collect: true, tools: true }
-        await setDshBridgeFeatures({ ...features, observation: enabled })
-      }
-    } catch (error) {
-      setObservationNotice({ tone: 'error', message: t('mcpLibrary.dshPluginFailed', { error: String(error) }) })
-    } finally {
-      setBusyDshObservation(false)
-      await loadDshBridge().catch(() => {})
     }
   }
 
@@ -569,18 +547,16 @@ export const McpLibrary = memo(function McpLibrary({ active = true, section = 's
                         {TARGETS.filter(target => entry.assigned_agents.includes(target.id)).map(target => {
                           const observation = observationOf(entry.name, target.id)
                           const state = mcpObservationError ? undefined : observation?.state === 'observing' && observation.active_connections === 0 ? 'awaiting_connection' : observation?.state
-                          const pluginObserved = target.id === 'dsh'
-                          const pluginState = t(dshObservationEnabled ? 'mcpLibrary.dshPluginOn' : 'mcpLibrary.dshPluginOff')
-                          return <span key={target.id} className={pluginObserved ? (dshObservationEnabled ? 'text-emerald-700 dark:text-emerald-300' : 'text-gray-500 dark:text-gray-400') : state === 'drifted' || state === 'recovery' || state === 'fallback' || state === 'configuration_required' || state === 'configuration_error' ? 'text-amber-700 dark:text-amber-300' : state === 'observing' ? 'text-emerald-700 dark:text-emerald-300' : 'text-gray-500 dark:text-gray-400'}>
-                            {target.label} · {pluginObserved ? t('mcpLibrary.dshPluginInline', { state: pluginState }) : state ? t(`mcpLibrary.observationState.${state}`) : t('mcpLibrary.observationUnavailable')}
-                            {!pluginObserved && (state === 'observing' || state === 'awaiting_connection' || state === 'fallback') && (observation?.pending_probe_connections ?? 0) > 0 && (
+                          return <span key={target.id} className={state === 'drifted' || state === 'recovery' || state === 'fallback' || state === 'configuration_required' || state === 'configuration_error' ? 'text-amber-700 dark:text-amber-300' : state === 'observing' ? 'text-emerald-700 dark:text-emerald-300' : 'text-gray-500 dark:text-gray-400'}>
+                            {target.label} · {state ? t(`mcpLibrary.observationState.${state}`) : t('mcpLibrary.observationUnavailable')}
+                            {(state === 'observing' || state === 'awaiting_connection' || state === 'fallback') && (observation?.pending_probe_connections ?? 0) > 0 && (
                               <span className="text-amber-700 dark:text-amber-300" title={t('mcpLibrary.probePendingTitle', { count: observation?.pending_probe_connections, version: observation?.probe_version ?? '' })}> · {t('mcpLibrary.probeUpdatedHint')}</span>
                             )}
-                            {!pluginObserved && (state === 'observing' || state === 'awaiting_connection' || state === 'fallback') && observation?.probe_update_error && (
+                            {(state === 'observing' || state === 'awaiting_connection' || state === 'fallback') && observation?.probe_update_error && (
                               <span className="text-gray-500 dark:text-gray-400" title={observation.probe_update_error}> · {t('mcpLibrary.probeUpdateDeferred')}</span>
                             )}
-                            {!pluginObserved && state === 'drifted' && <button type="button" disabled={busyObservation !== null || loading || configBusy || !!mcpObservationError} onClick={() => { void toggleObservation(entry.name, target.id, true) }} className="ml-1 rounded border border-amber-400 px-1.5 text-amber-800 disabled:opacity-50 dark:text-amber-300">{t('mcpLibrary.observationRetry')}</button>}
-                            {!pluginObserved && state === 'fallback' && <button type="button" disabled={busyObservation !== null || loading || configBusy || !!mcpObservationError} onClick={() => { void repairObservation(entry.name, target.id) }} title={t('mcpLibrary.observationRepairHint')} className="ml-1 rounded border border-amber-400 px-1.5 text-amber-800 disabled:opacity-50 dark:text-amber-300">{t('mcpLibrary.observationRepair')}</button>}
+                            {state === 'drifted' && <button type="button" disabled={busyObservation !== null || loading || configBusy || !!mcpObservationError} onClick={() => { void toggleObservation(entry.name, target.id, true) }} className="ml-1 rounded border border-amber-400 px-1.5 text-amber-800 disabled:opacity-50 dark:text-amber-300">{t('mcpLibrary.observationRetry')}</button>}
+                            {state === 'fallback' && <button type="button" disabled={busyObservation !== null || loading || configBusy || !!mcpObservationError} onClick={() => { void repairObservation(entry.name, target.id) }} title={t('mcpLibrary.observationRepairHint')} className="ml-1 rounded border border-amber-400 px-1.5 text-amber-800 disabled:opacity-50 dark:text-amber-300">{t('mcpLibrary.observationRepair')}</button>}
                           </span>
                         })}
                         <button type="button" onClick={() => setExpandedObservations(current => current.includes(entry.name) ? current.filter(name => name !== entry.name) : [...current, entry.name])} aria-expanded={expandedObservations.includes(entry.name)} className="ml-auto text-violet-700 dark:text-violet-300">{t(expandedObservations.includes(entry.name) ? 'mcpLibrary.observationCollapse' : 'mcpLibrary.observationManage')}</button>
@@ -591,18 +567,7 @@ export const McpLibrary = memo(function McpLibrary({ active = true, section = 's
                             const observation = mcpObservationError ? undefined : observationOf(entry.name, target.id)
                             const state = observation?.state === 'observing' && observation.active_connections === 0 ? 'awaiting_connection' : observation?.state
                             const enabled = state !== undefined && !['off', 'unsupported', 'configuration_required'].includes(state)
-                            const busy = busyObservation === `${entry.name}:${target.id === 'codex_desktop' ? 'codex_cli' : target.id}`
-                            if (target.id === 'dsh') {
-                              return (
-                                <div key={target.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-                                  <span className="min-w-24 text-gray-700 dark:text-gray-300">{target.label}</span>
-                                  <span className={dshObservationEnabled ? 'text-emerald-700 dark:text-emerald-300' : 'text-gray-500 dark:text-gray-400'}>{t('mcpLibrary.dshPluginInline', { state: t(dshObservationEnabled ? 'mcpLibrary.dshPluginOn' : 'mcpLibrary.dshPluginOff') })}</span>
-                                  <span className="text-gray-500 dark:text-gray-400">{t('mcpLibrary.dshPluginManaged')}</span>
-                                  <button type="button" disabled={busyDshObservation || busyObservation !== null || loading || configBusy} onClick={() => { void toggleDshObservation(!dshObservationEnabled) }} className="rounded border border-violet-300 px-1.5 text-violet-700 disabled:opacity-50 dark:border-violet-500/40 dark:text-violet-300">{t(dshObservationEnabled ? 'mcpLibrary.dshPluginDisable' : 'mcpLibrary.dshPluginEnable')}</button>
-                                  {busyDshObservation && <Loader2 size={12} className="animate-spin text-violet-500" />}
-                                </div>
-                              )
-                            }
+                            const busy = busyObservation === `${entry.name}:${target.id}`
                             return (
                               <div key={target.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
                                 <span className="min-w-24 text-gray-700 dark:text-gray-300">{target.label}</span>
@@ -672,7 +637,7 @@ export const McpLibrary = memo(function McpLibrary({ active = true, section = 's
                           className="ml-auto rounded-md px-2.5 py-1.5 font-medium text-red-700 transition hover:bg-red-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-red-500 disabled:opacity-50 dark:text-red-300 dark:hover:bg-red-500/10">
                           {t('mcpLibrary.oneClickUninstall')}
                         </button>}
-                        {!unsupported && <button type="button" onClick={() => { if (state === 'differs') setArbitrating({ name: entry.name, agent: target.id === 'codex_desktop' ? 'codex_cli' : target.id }); else void changeAssignment(entry, target.id, assigned, needsRepair) }}
+                        {!unsupported && <button type="button" onClick={() => { if (state === 'differs') setArbitrating({ name: entry.name, agent: target.id }); else void changeAssignment(entry, target.id, assigned, needsRepair) }}
                           disabled={busyAssignment !== null || busyObservation !== null || loading || configBusy || (assigned && !!mcpObservationError)}
                           className={`ml-auto rounded-md px-2.5 py-1.5 font-medium transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet-500 disabled:opacity-50 ${assigned && !needsRepair ? 'text-red-700 hover:bg-red-50 dark:text-red-300 dark:hover:bg-red-500/10' : 'bg-violet-600 text-white hover:bg-violet-500'}`}>
                           {busy ? <Loader2 size={12} className="animate-spin" /> : t(state === 'differs' ? 'mcpLibrary.arbitration.open' : needsRepair ? 'mcpLibrary.oneClickRepair' : assigned ? 'mcpLibrary.oneClickUninstall' : 'mcpLibrary.oneClickConfigure')}

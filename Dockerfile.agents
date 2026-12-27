@@ -1,0 +1,46 @@
+FROM node:24-bookworm-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates curl git jq python3 ripgrep \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV NPM_CONFIG_PREFIX=/opt/agents-image
+RUN mkdir -p /opt/agents-image /opt/agents \
+    && npm install -g --no-audit --no-fund \
+         @anthropic-ai/claude-code \
+         @openai/codex \
+         @google/gemini-cli \
+    && chmod -R a+rX /opt/agents-image \
+    && chown 1000:1000 /opt/agents
+
+RUN cat > /usr/local/bin/agents-entrypoint.sh <<'EOF'
+#!/bin/sh
+set -e
+
+mkdir -p /opt/agents
+if [ ! -f /opt/agents/.synced-v1 ]; then
+  cp -a /opt/agents-image/. /opt/agents/
+  touch /opt/agents/.synced-v1
+fi
+
+if [ -r /run/secrets/manifest_agent_key ]; then
+  MANIFEST_API_KEY="$(cat /run/secrets/manifest_agent_key | tr -d '\r\n')"
+  export MANIFEST_API_KEY
+  export OPENAI_API_KEY="$MANIFEST_API_KEY"
+  export ANTHROPIC_API_KEY="$MANIFEST_API_KEY"
+fi
+
+if [ -r /run/secrets/hf_token ]; then
+  HF_TOKEN="$(cat /run/secrets/hf_token | tr -d '\r\n')"
+  export HF_TOKEN
+fi
+
+echo "[hivedock-agents] ready: $(ls /opt/agents/bin 2>/dev/null | tr '\n' ' ')"
+trap 'exit 0' TERM INT
+while :; do sleep 3600 & wait $!; done
+EOF
+RUN chmod 0755 /usr/local/bin/agents-entrypoint.sh
+
+ENV PATH="/opt/agents/bin:/srv/workspace/home/bkg/.local/bin:/srv/workspace/home/bkg/.opencode/bin:/srv/workspace/home/bkg/.nvm/versions/node/v24.24.0/bin:/usr/local/bin:/usr/bin:/bin"
+
+ENTRYPOINT ["/usr/local/bin/agents-entrypoint.sh"]

@@ -2800,3 +2800,31 @@ async fn mobile_credentials_fetches_and_caches_server_oauth_with_fallback() {
 
     handle.abort();
 }
+
+#[test]
+fn seed_s3_from_env_preserves_existing_configuration() {
+    let store = new_store();
+    store.app_setting_set(SETTING_KIND, &"s3").unwrap();
+    store.app_setting_set(SETTING_ENDPOINT, &"https://custom.s3.example").unwrap();
+    store.app_setting_set(SETTING_URL, &"s3://existing/prefix").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let ak = dir.path().join("ak");
+    let sk = dir.path().join("sk");
+    std::fs::write(&ak, "test-ak").unwrap();
+    std::fs::write(&sk, "test-sk").unwrap();
+    std::env::set_var("HIVEDOCK_S3_ENDPOINT", "https://should-not-overwrite.example");
+    std::env::set_var("HIVEDOCK_S3_ACCESS_KEY_FILE", &ak);
+    std::env::set_var("HIVEDOCK_S3_SECRET_KEY_FILE", &sk);
+    seed_s3_from_env_if_unconfigured(&store);
+    std::env::remove_var("HIVEDOCK_S3_ENDPOINT");
+    std::env::remove_var("HIVEDOCK_S3_ACCESS_KEY_FILE");
+    std::env::remove_var("HIVEDOCK_S3_SECRET_KEY_FILE");
+    assert_eq!(
+        store.app_setting_get::<String>(SETTING_ENDPOINT).as_deref(),
+        Some("https://custom.s3.example")
+    );
+    assert_eq!(
+        store.app_setting_get::<String>(SETTING_URL).as_deref(),
+        Some("s3://existing/prefix")
+    );
+}

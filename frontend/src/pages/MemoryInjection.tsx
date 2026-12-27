@@ -18,12 +18,11 @@ import { activityClient, memoryActivity } from '../lib/memoryActivity'
 import { memoryMessage } from '../lib/memoryMessages'
 
 const HOOK_AGENTS: { id: HookAgentType; label: string }[] = [
-  { id: 'codex', label: 'Codex' }, { id: 'claude', label: 'Claude Code' },
-  { id: 'qoder', label: 'Qoder' }, { id: 'workbuddy', label: 'WorkBuddy' },
-  { id: 'minimax', label: 'MiniMax Code' }, { id: 'kimi', label: 'Kimi' },
-  { id: 'copilot', label: 'GitHub Copilot' }, { id: 'zcode', label: 'ZCode' },
-  { id: 'dsh', label: 'DeepSeek Harness' },
-  { id: 'gemini', label: 'Gemini CLI' }, { id: 'antigravity', label: 'Antigravity' },
+  { id: 'codex', label: 'Codex CLI' },
+  { id: 'claude', label: 'Claude Code' },
+  { id: 'gemini', label: 'Gemini CLI' },
+  { id: 'antigravity', label: 'Antigravity' },
+  { id: 'copilot', label: 'GitHub Copilot' },
 ]
 
 const activityRow = 'flex w-full flex-wrap items-center gap-x-2 gap-y-1 px-2.5 py-2 text-left text-xs'

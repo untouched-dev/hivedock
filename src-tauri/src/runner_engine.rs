@@ -18,74 +18,62 @@ pub struct RunnerPreset {
     pub base_args: Vec<String>,
     pub resume_flag: Option<String>,
     pub mcp_config_hint: String,
+    pub installed: bool,
+    pub binary_path: Option<String>,
+}
+
+fn resolve_binary_in_path(binary: &str) -> Option<String> {
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        let candidate = dir.join(binary);
+        if candidate.is_file() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if let Ok(meta) = std::fs::metadata(&candidate) {
+                    if meta.permissions().mode() & 0o111 == 0 {
+                        continue;
+                    }
+                }
+            }
+            return Some(candidate.to_string_lossy().into_owned());
+        }
+    }
+    None
+}
+
+fn make_preset(
+    id: &str,
+    label: &str,
+    binary: &str,
+    base_args: &[&str],
+    resume_flag: Option<&str>,
+    mcp_config_hint: &str,
+) -> RunnerPreset {
+    let binary_path = resolve_binary_in_path(binary);
+    RunnerPreset {
+        id: id.into(),
+        label: label.into(),
+        binary: binary.into(),
+        base_args: base_args.iter().map(|s| (*s).into()).collect(),
+        resume_flag: resume_flag.map(String::from),
+        mcp_config_hint: mcp_config_hint.into(),
+        installed: binary_path.is_some(),
+        binary_path,
+    }
 }
 
 pub fn runner_presets() -> Vec<RunnerPreset> {
     vec![
-        RunnerPreset {
-            id: "claude".into(),
-            label: "Claude Code".into(),
-            binary: "claude".into(),
-            base_args: vec!["-p".into(), "--dangerously-skip-permissions".into(), "--output-format".into(), "stream-json".into()],
-            resume_flag: Some("--resume".into()),
-            mcp_config_hint: ".mcp.json".into(),
-        },
-        RunnerPreset {
-            id: "codex".into(),
-            label: "Codex CLI".into(),
-            binary: "codex".into(),
-            base_args: vec!["exec".into(), "--json".into()],
-            resume_flag: Some("resume".into()),
-            mcp_config_hint: "~/.codex/config.toml".into(),
-        },
-        RunnerPreset {
-            id: "opencode".into(),
-            label: "OpenCode".into(),
-            binary: "opencode".into(),
-            base_args: vec!["run".into(), "--format".into(), "json".into()],
-            resume_flag: Some("--session".into()),
-            mcp_config_hint: "opencode.json".into(),
-        },
-        RunnerPreset {
-            id: "antigravity".into(),
-            label: "Antigravity CLI".into(),
-            binary: "agy".into(),
-            base_args: vec!["-p".into()],
-            resume_flag: Some("--resume".into()),
-            mcp_config_hint: "~/.gemini/antigravity-cli/mcp.json".into(),
-        },
-        RunnerPreset {
-            id: "copilot".into(),
-            label: "GitHub Copilot CLI".into(),
-            binary: "copilot".into(),
-            base_args: vec!["-p".into(), "--allow-all-tools".into()],
-            resume_flag: None,
-            mcp_config_hint: "~/.copilot/mcp-config.json".into(),
-        },
-        RunnerPreset {
-            id: "pi".into(),
-            label: "Pi".into(),
-            binary: "pi".into(),
-            base_args: vec!["--print".into()],
-            resume_flag: Some("--session".into()),
-            mcp_config_hint: ".mcp.json".into(),
-        },
-        RunnerPreset {
-            id: "omp".into(),
-            label: "Oh My Pi".into(),
-            binary: "omp".into(),
-            base_args: vec!["-p".into()],
-            resume_flag: Some("--resume".into()),
-            mcp_config_hint: ".mcp.json".into(),
-        },
-        RunnerPreset {
-            id: "mastracode".into(),
-            label: "Mastra Code".into(),
-            binary: "mastracode".into(),
-            base_args: vec!["run".into()],
-            resume_flag: Some("--session".into()),
-            mcp_config_hint: ".mcp.json".into(),
-        },
+        make_preset("claude", "Claude Code", "claude", &["-p", "--dangerously-skip-permissions", "--output-format", "stream-json"], Some("--resume"), ".mcp.json"),
+        make_preset("codex", "Codex CLI", "codex", &["exec", "--json"], Some("resume"), "~/.codex/config.toml"),
+        make_preset("gemini", "Gemini CLI", "gemini", &["-p"], Some("--resume"), "~/.gemini/settings.json"),
+        make_preset("opencode", "OpenCode", "opencode", &["run", "--format", "json"], Some("--session"), "opencode.json"),
+        make_preset("antigravity", "Antigravity CLI", "agy", &["-p"], Some("--resume"), "~/.gemini/antigravity-cli/mcp.json"),
+        make_preset("copilot", "GitHub Copilot CLI", "copilot", &["-p", "--allow-all-tools"], None, "~/.copilot/mcp-config.json"),
+        make_preset("pi", "Pi", "pi", &["--print"], Some("--session"), ".mcp.json"),
+        make_preset("omp", "Oh My Pi", "omp", &["-p"], Some("--resume"), ".mcp.json"),
+        make_preset("mastracode", "Mastra Code", "mastracode", &["run"], Some("--session"), ".mcp.json"),
     ]
 }
 
@@ -130,13 +118,32 @@ pub fn verify_hmac_signature(secret: &str, body: &[u8], signature_header: &str) 
     diff == 0
 }
 
+/// Verify timestamped HMAC-SHA256 webhook/push signature with replay window protection.
+/// Rejects signatures older/newer than `max_skew_secs` (default 300s).
+pub fn verify_hmac_with_timestamp(
+    secret: &str,
+    timestamp_secs: i64,
+    now_secs: i64,
+    max_skew_secs: i64,
+    body: &[u8],
+    signature_header: &str,
+) -> bool {
+    if (now_secs - timestamp_secs).abs() > max_skew_secs.max(1) {
+        return false;
+    }
+    let mut signed = Vec::with_capacity(body.len() + 24);
+    signed.extend_from_slice(format!("{timestamp_secs}.").as_bytes());
+    signed.extend_from_slice(body);
+    verify_hmac_signature(secret, &signed, signature_header)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn builds_preset_argv_and_verifies_hmac() {
-        assert_eq!(runner_presets().len(), 8);
+        assert_eq!(runner_presets().len(), 9);
         let (bin, argv) = build_preset_argv("claude", Some("sess-123"), &["--model".into(), "opus".into()]).unwrap();
         assert_eq!(bin, "claude");
         assert!(argv.contains(&"--resume".to_string()));
@@ -150,5 +157,14 @@ mod tests {
         let sig: String = mac.finalize().into_bytes().iter().map(|b| format!("{b:02x}")).collect();
         assert!(verify_hmac_signature(secret, body, &format!("sha256={sig}")));
         assert!(!verify_hmac_signature(secret, body, "sha256=deadbeef"));
+
+        // Timestamp replay protection
+        let now = 1_700_000_000i64;
+        let mut mac2 = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();
+        mac2.update(format!("{now}.").as_bytes());
+        mac2.update(body);
+        let sig2: String = mac2.finalize().into_bytes().iter().map(|b| format!("{b:02x}")).collect();
+        assert!(verify_hmac_with_timestamp(secret, now, now + 60, 300, body, &format!("sha256={sig2}")));
+        assert!(!verify_hmac_with_timestamp(secret, now, now + 600, 300, body, &format!("sha256={sig2}")));
     }
 }
