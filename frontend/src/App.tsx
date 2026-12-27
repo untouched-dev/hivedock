@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNod
 import { useTranslation } from 'react-i18next'
 import { invoke, listen } from './lib/webBridge'
 import { ServerFilePickerHost } from './components/ServerFilePickerModal'
+import { LoginScreen } from './components/LoginScreen'
 import { LanguageSwitcher } from './components/LanguageSwitcher'
 import { MemoryCenter } from './pages/MemoryCenter'
 import {
@@ -22,7 +23,7 @@ import { CloudVaultStatusPill } from './components/CloudVaultStatusPill'
 import { usePageMotion } from './hooks/usePageMotion'
 import { setLanguage } from './i18n'
 import { useResizable } from './hooks/useResizable'
-import { Settings2, Brain, BookOpenText, Plug, Wrench, ChevronRight, BarChart3, Hexagon, Search, PanelLeftClose, PanelLeftOpen, Home, Workflow } from 'lucide-react'
+import { Settings2, Brain, BookOpenText, Plug, Wrench, ChevronRight, BarChart3, Hexagon, Search, PanelLeftClose, PanelLeftOpen, Home, Workflow, LogOut } from 'lucide-react'
 import logoUrl from './assets/logo.png'
 import { CloseBehaviorDialog } from './features/desktop/CloseBehaviorDialog'
 import { AnnualLetterInviteModal } from './features/annual-letter/AnnualLetterInviteModal'
@@ -48,6 +49,35 @@ let frontendReadyReported = false
 
 export default function App() {
   const { t } = useTranslation()
+  const [authState, setAuthState] = useState<{
+    checked: boolean
+    required: boolean
+    authenticated: boolean
+    email: string | null
+    mailConfigured: boolean
+  }>({ checked: false, required: false, authenticated: true, email: null, mailConfigured: false })
+
+  useEffect(() => {
+    let cancelled = false
+    fetch('/api/auth/status', { credentials: 'same-origin' })
+      .then((r) => r.json())
+      .then((d: { required?: boolean; authenticated?: boolean; email?: string | null; mail_configured?: boolean }) => {
+        if (cancelled) return
+        setAuthState({
+          checked: true,
+          required: Boolean(d.required),
+          authenticated: d.authenticated !== false,
+          email: d.email ?? null,
+          mailConfigured: Boolean(d.mail_configured),
+        })
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setAuthState({ checked: true, required: false, authenticated: true, email: null, mailConfigured: false })
+        }
+      })
+    return () => { cancelled = true }
+  }, [])
 
   useEffect(() => afterNextPaint(() => {
     if (frontendReadyReported) return
@@ -263,6 +293,17 @@ export default function App() {
   const currentDestination = destinations.find(destination => destination.id === destinationPage)
     ?? { id: destinationPage, label: t('nav.settings'), group: t('nav.settings'), icon: <Settings2 size={17} /> }
 
+  if (authState.checked && authState.required && !authState.authenticated) {
+    return (
+      <LoginScreen
+        mailConfigured={authState.mailConfigured}
+        onAuthenticated={(email) => {
+          setAuthState((prev) => ({ ...prev, authenticated: true, email }))
+        }}
+      />
+    )
+  }
+
   return (
     <RecoveryNavigationContext.Provider value={openRecoveryTarget}>
     <div className="fluent-app relative flex h-full overflow-hidden">
@@ -407,7 +448,22 @@ export default function App() {
 
         <div className="app-sidebar-footer">
           <div className="app-sidebar-footer-meta"><span>v2.6.0</span><a href="https://www.zaferliu.me" target="_blank" rel="noreferrer">@ZaferLiu</a>
-            <div className="app-sidebar-footer-controls"><LanguageSwitcher /><ThemeSwitcher /></div>
+            <div className="app-sidebar-footer-controls">
+              {authState.required && (
+                <button
+                  type="button"
+                  title={`Sign out (${authState.email ?? 'user'})`}
+                  onClick={() => {
+                    void fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' })
+                      .then(() => setAuthState((prev) => ({ ...prev, authenticated: false })))
+                  }}
+                  className="app-icon-button"
+                >
+                  <LogOut size={14} />
+                </button>
+              )}
+              <LanguageSwitcher /><ThemeSwitcher />
+            </div>
           </div>
           <div className="app-sidebar-footer-update"><UpdateChecker sidebar autoCheck /></div>
         </div>

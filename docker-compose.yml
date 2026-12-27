@@ -1,0 +1,43 @@
+services:
+  hivedock:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: hivedock-webui
+    restart: unless-stopped
+    environment:
+      HIVEDOCK_HOST: "0.0.0.0"
+      HIVEDOCK_PORT: "8080"
+      HIVEDOCK_DIST: "/app/frontend/dist"
+      HIVEDOCK_AUTH_ENABLED: "true"
+      HIVEDOCK_API_KEY_FILE: "/run/secrets/hivedock_api_key"
+      HIVEDOCK_ADMIN_EMAIL: "bkg@eysho.info"
+      HIVEDOCK_SMTP_HOST: "dms"
+      HIVEDOCK_SMTP_PORT: "25"
+      HIVEDOCK_SMTP_FROM: "hivedock@untouched.dev"
+      HIVEDOCK_PUBLIC_URL: "https://hive.untouched.dev"
+    secrets:
+      - hivedock_api_key
+    volumes:
+      - hivedock_data:/data
+    networks:
+      - bkg_net
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=bkg_net"
+      - "traefik.http.routers.hivedock.rule=Host(`hive.untouched.dev`)"
+      - "traefik.http.routers.hivedock.entrypoints=websecure"
+      - "traefik.http.routers.hivedock.tls=true"
+      - "traefik.http.routers.hivedock.tls.certresolver=le"
+      - "traefik.http.services.hivedock.loadbalancer.server.port=8080"
+
+volumes:
+  hivedock_data:
+
+secrets:
+  hivedock_api_key:
+    file: /srv/workspace/secrets/hivedock/api_key
+
+networks:
+  bkg_net:
+    external: true

@@ -14,12 +14,14 @@
 //! - `GET  /api/skillcorpus/export`  — JSONL corpus export download
 //! - `/*`                            — static files from `frontend/dist` (SPA fallback)
 
+use crate::auth::{self, AuthManager, LoginRequest, SendKeyRequest, SESSION_COOKIE_NAME};
 use crate::skillcorpus;
 use crate::web_dispatch;
 use crate::web_runtime::{AppHandle, ServerEvent};
 use axum::body::Body;
-use axum::extract::{DefaultBodyLimit, Multipart, Path as AxumPath, Query, State};
-use axum::http::{header, HeaderValue, StatusCode};
+use axum::extract::{DefaultBodyLimit, Multipart, Path as AxumPath, Query, Request, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -41,6 +43,7 @@ pub const DEFAULT_WEB_PORT: u16 = 8080;
 #[derive(Clone)]
 struct ServerState {
     app: AppHandle,
+    auth: AuthManager,
 }
 
 #[derive(Deserialize)]
@@ -444,6 +447,83 @@ async fn sc_export(Query(p): Query<ExportParams>) -> Response {
     }
 }
 
+async fn auth_status(State(state): State<ServerState>, headers: HeaderMap) -> Response {
+    (StatusCode::OK, Json(state.auth.status(&headers))).into_response()
+}
+
+async fn auth_login(
+    State(state): State<ServerState>,
+    Json(req): Json<LoginRequest>,
+) -> Response {
+    match state.auth.login(&req.email, &req.api_key) {
+        Ok((token, email)) => {
+            let secure = if state.auth.cookie_secure() { "; Secure" } else { "" };
+            let cookie = format!(
+                "{SESSION_COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=1209600{secure}"
+            );
+            let mut resp = (StatusCode::OK, Json(json!({ "ok": true, "email": email }))).into_response();
+            if let Ok(val) = HeaderValue::from_str(&cookie) {
+                resp.headers_mut().insert(header::SET_COOKIE, val);
+            }
+            resp
+        }
+        Err(e) => (StatusCode::UNAUTHORIZED, Json(json!({ "ok": false, "error": e }))).into_response(),
+    }
+}
+
+async fn auth_logout(State(state): State<ServerState>, headers: HeaderMap) -> Response {
+    if let Some(tok) = auth::extract_cookie(&headers, SESSION_COOKIE_NAME) {
+        state.auth.logout(&tok);
+    }
+    let secure = if state.auth.cookie_secure() { "; Secure" } else { "" };
+    let cookie = format!("{SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{secure}");
+    let mut resp = (StatusCode::OK, Json(json!({ "ok": true }))).into_response();
+    if let Ok(val) = HeaderValue::from_str(&cookie) {
+        resp.headers_mut().insert(header::SET_COOKIE, val);
+    }
+    resp
+}
+
+async fn auth_send_key(
+    State(state): State<ServerState>,
+    Json(req): Json<SendKeyRequest>,
+) -> Response {
+    match state.auth.send_login_key_email(&req.email).await {
+        Ok(()) => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "message": "If that email is authorized, your API key has been sent."
+            })),
+        )
+            .into_response(),
+        Err(e) => (StatusCode::TOO_MANY_REQUESTS, Json(json!({ "ok": false, "error": e }))).into_response(),
+    }
+}
+
+async fn require_auth(
+    State(state): State<ServerState>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let path = req.uri().path();
+    if !path.starts_with("/api/")
+        || path == "/api/health"
+        || path.starts_with("/api/auth/")
+    {
+        return next.run(req).await;
+    }
+    if state.auth.authenticate_headers(req.headers()).is_some() {
+        next.run(req).await
+    } else {
+        (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "ok": false, "error": "Authentication required" })),
+        )
+            .into_response()
+    }
+}
+
 pub async fn start_web_server(
     app: AppHandle,
     host: &str,
@@ -459,8 +539,17 @@ pub async fn start_web_server(
         .allow_methods(Any)
         .allow_headers(Any);
 
+    let state = ServerState {
+        app: app.clone(),
+        auth: AuthManager::from_env(),
+    };
+
     let router = Router::new()
         .route("/api/health", get(health))
+        .route("/api/auth/status", get(auth_status))
+        .route("/api/auth/login", post(auth_login))
+        .route("/api/auth/logout", post(auth_logout))
+        .route("/api/auth/send-key", post(auth_send_key))
         .route("/api/events", get(events_sse))
         .route("/api/invoke/:cmd", post(invoke_handler))
         .route("/api/fs/list", post(fs_list))
@@ -471,9 +560,10 @@ pub async fn start_web_server(
         .route("/api/skillcorpus/search", get(sc_search))
         .route("/api/skillcorpus/match", post(sc_match))
         .route("/api/skillcorpus/export", get(sc_export))
+        .layer(middleware::from_fn_with_state(state.clone(), require_auth))
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
         .layer(cors)
-        .with_state(ServerState { app: app.clone() })
+        .with_state(state)
         .fallback_service(serve_dir);
 
     let addr: SocketAddr = format!("{host}:{port}")

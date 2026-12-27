@@ -3,6 +3,7 @@ mod agent_http;
 mod agent_sources;
 mod annual_letter;
 mod app_paths;
+pub mod auth;
 mod backup;
 mod baidu_gateway;
 pub mod cloud_sync;
