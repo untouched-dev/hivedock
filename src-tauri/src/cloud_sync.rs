@@ -420,6 +420,7 @@ fn seed_s3_from_env_if_unconfigured(store: &TelemetryStore) {
     let _ = store.app_setting_set(SETTING_PATH_STYLE, &path_style);
     let _ = store.app_setting_set(SETTING_USER, &enc_user);
     let _ = store.app_setting_set(SETTING_PAT, &enc_pat);
+    let _ = store.app_setting_set("cloud_vault.last_report", &serde_json::Value::Null);
 }
 
 fn vault_config(store: &TelemetryStore) -> Result<VaultConfig, String> {

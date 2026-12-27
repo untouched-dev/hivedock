@@ -26,6 +26,8 @@ pub mod hippo_engine;
 pub mod hotplug;
 pub mod hub_mcp;
 pub mod jobs;
+pub mod k2p_catalog;
+pub mod k2p_engine;
 pub mod openapi;
 pub mod plaza_server;
 pub mod sandbox;
@@ -78,6 +80,7 @@ mod telemetry_store;
 #[cfg(test)]
 mod test_http;
 mod thinking;
+pub mod tsk_engine;
 mod updater;
 mod vault_remote;
 mod web_dispatch;

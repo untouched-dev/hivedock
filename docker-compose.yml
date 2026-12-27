@@ -28,6 +28,7 @@ services:
       HIVEDOCK_LLM_MODEL: "auto"
       HIVEDOCK_LLM_API_KEY_FILE: "/run/secrets/manifest_agent_key"
       HIVEDOCK_WEBDAV_ROOT: "/srv/workspace/home/bkg/.local/share/hivedock/webdav"
+      HIVEDOCK_SANDBOX_HOST_URL: "http://hivedock-agents:8090"
       HIVEDOCK_HF_TOKEN_FILE: "/run/secrets/hf_token"
       HIVEDOCK_S3_URL: "s3://hive/vault"
       HIVEDOCK_S3_ENDPOINT: "https://eysho-it.s3.hf.co"
@@ -130,7 +131,7 @@ services:
     networks:
       - bkg_net
     healthcheck:
-      test: ["CMD", "sh", "-c", "command -v claude >/dev/null && command -v codex >/dev/null && command -v gemini >/dev/null"]
+      test: ["CMD", "sh", "-c", "command -v claude >/dev/null && command -v codex >/dev/null && command -v gemini >/dev/null && curl -fsS http://127.0.0.1:8090/health >/dev/null"]
       interval: 30s
       timeout: 5s
       retries: 3

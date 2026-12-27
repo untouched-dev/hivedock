@@ -1672,6 +1672,79 @@ pub async fn dispatch(app: &AppHandle, cmd: &str, args: Value) -> Result<Value, 
             let _dis = web_runtime::decode_optional(&args, "dismiss", "dismiss")?;
             unwrap_result_json(crate::hippo_engine::hippo_question_resolve(app.clone(), _id, _ans, _dis))
         }
+        // ── Native Rust Know2Plan 279-Tool Engine & BM25 Catalog ──────────
+        "k2p_stats" => {
+            unwrap_result_json(crate::k2p_engine::K2pStore::open_default().and_then(|s| s.stats()))
+        }
+        "k2p_catalog" => {
+            let _q: Option<String> = web_runtime::decode_optional(&args, "query", "query")?;
+            let _lim: Option<usize> = web_runtime::decode_optional(&args, "limit", "limit")?;
+            Ok(crate::k2p_catalog::discover_tools(_q.as_deref().unwrap_or(""), _lim.unwrap_or(279)))
+        }
+        "k2p_call" => {
+            let _name: String = web_runtime::decode_required(&args, "name", "name")?;
+            let _call_args: serde_json::Value = args.get("arguments").cloned().unwrap_or_else(|| serde_json::json!({}));
+            let store = crate::k2p_engine::K2pStore::open_default()?;
+            store.execute_async(&_name, &_call_args).await
+        }
+        // ── Sharbh Multi-Tier Sandbox & Cedar-Style Policies ──────────────
+        "sandbox_probe" => {
+            unwrap_result_json(crate::sandbox::sandbox_probe().await)
+        }
+        "sandbox_policies_list" => {
+            unwrap_result_json(crate::sandbox::list_policies())
+        }
+        "sandbox_policy_upsert" => {
+            let _pol: crate::sandbox::SandboxPolicy = web_runtime::decode_required(&args, "policy", "policy")?;
+            unwrap_result_json(crate::sandbox::upsert_policy(_pol))
+        }
+        "sandbox_policy_delete" => {
+            let _id: String = web_runtime::decode_required(&args, "id", "id")?;
+            unwrap_result_json(crate::sandbox::delete_policy(&_id))
+        }
+        "sandbox_receipts_list" => {
+            let _lim: Option<usize> = web_runtime::decode_optional(&args, "limit", "limit")?;
+            unwrap_result_json(crate::sandbox::list_receipts(_lim.unwrap_or(50)))
+        }
+        // ── TSK Autonomous Sandboxed Agent Queue & Templates ──────────────
+        "tsk_templates_list" => {
+            unwrap_result_json(crate::tsk_engine::list_templates())
+        }
+        "tsk_template_upsert" => {
+            let _tpl: crate::tsk_engine::TskTemplate = web_runtime::decode_required(&args, "template", "template")?;
+            unwrap_result_json(crate::tsk_engine::upsert_template(_tpl))
+        }
+        "tsk_template_delete" => {
+            let _id: String = web_runtime::decode_required(&args, "id", "id")?;
+            unwrap_result_json(crate::tsk_engine::delete_template(&_id))
+        }
+        "tsk_tasks_list" => {
+            unwrap_result_json(crate::tsk_engine::list_tasks())
+        }
+        "tsk_task_enqueue" => {
+            let _inp: crate::tsk_engine::EnqueueTskInput = web_runtime::decode_required(&args, "input", "input")?;
+            unwrap_result_json(crate::tsk_engine::enqueue_task(app.clone(), _inp))
+        }
+        "tsk_task_cancel" => {
+            let _id: String = web_runtime::decode_required(&args, "id", "id")?;
+            unwrap_result_json(crate::tsk_engine::cancel_task(app.clone(), &_id))
+        }
+        "tsk_task_retry" => {
+            let _id: String = web_runtime::decode_required(&args, "id", "id")?;
+            unwrap_result_json(crate::tsk_engine::retry_task(app.clone(), &_id))
+        }
+        "tsk_task_delete" => {
+            let _id: String = web_runtime::decode_required(&args, "id", "id")?;
+            unwrap_result_json(crate::tsk_engine::delete_task(app.clone(), &_id))
+        }
+        "tsk_worker_status" => {
+            unwrap_result_json(crate::tsk_engine::worker_status(app.clone()))
+        }
+        "tsk_worker_configure" => {
+            let _mw: Option<usize> = web_runtime::decode_optional(&args, "max_workers", "maxWorkers")?;
+            let _paused: Option<bool> = web_runtime::decode_optional(&args, "paused", "paused")?;
+            unwrap_result_json(crate::tsk_engine::configure_worker(app.clone(), _mw, _paused))
+        }
         _ => Err(format!("Unknown command: {cmd}")),
     }
 }

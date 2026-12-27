@@ -200,9 +200,17 @@ fn classify_invoke_scope(cmd: &str) -> &'static str {
         || lower.contains("resolve")
         || lower.contains("import")
         || lower.contains("reload")
+        || lower.contains("configure")
+        || lower.contains("cancel")
+        || lower.contains("retry")
+        || lower == "k2p_call"
     {
         "mcp:write"
-    } else if lower.contains("run") || lower.contains("verify") || lower.contains("invoke") {
+    } else if lower.contains("run")
+        || lower.contains("verify")
+        || lower.contains("invoke")
+        || lower.contains("enqueue")
+    {
         "runner:exec"
     } else {
         "mcp:read"

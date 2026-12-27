@@ -98,7 +98,7 @@ export const McpLibrary = memo(function McpLibrary({ active = true, section = 's
         checkMemoryMcp().catch(() => {}),
         checkMemoryMcpRuntime().catch(() => {}),
         useCloudVaultStore.getState().refreshStatus().then((st) => {
-          if (st?.configured && st.enabled && st.kind === 'server') {
+          if (st?.configured && st.enabled && (st.kind === 'server' || Boolean(st.mcp_base_url))) {
             return useCloudVaultStore.getState().runProbe({ silent: true })
           }
           return null

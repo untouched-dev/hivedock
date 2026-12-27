@@ -1,0 +1,847 @@
+//! Native Rust Port of `dtormoen/tsk-tsk` — Autonomous Sandboxed Agent Task Runner.
+//!
+//! Features absorbed 1:1 into HiveDock:
+//! - **Markdown Task Templates (`feat`, `fix`, `refactor`, `review`, `test`, `docs` + custom):**
+//!   eliminates repetitive boilerplate instructions (`{{PROMPT}}`, `{{TITLE}}`, `{{TYPE}}`,
+//!   `{{BRANCH}}`, `{{VERIFY_CMD}}`).
+//! - **Isolated Git-Worktree Branch per Task (`tsk/<type>/<slug>-<shortid>`):**
+//!   zero interference with the host working tree; multiple agents run side-by-side on the
+//!   same repository and optionally commit clean diffs onto dedicated branches for review.
+//! - **Multi-Tier Sharbh Sandbox Integration:** every task runs under an explicit
+//!   `SandboxTier` (`container` on `hivedock-agents:8090`, `os_native` via `bwrap`, or
+//!   `worktree`) governed by a fail-closed `SandboxPolicy` and produces an immutable
+//!   `SandboxReceipt`.
+//! - **Parallel Background Task Server (`tsk server --workers N`):** configurable concurrency
+//!   (`1..=8` workers), pause/resume, priority ordering, cancel, and retry.
+
+use crate::sandbox::{self, SandboxTier};
+use crate::web_runtime::{AppHandle, Emitter};
+use chrono::Utc;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::OnceLock;
+use std::time::Duration;
+
+const UPDATED_EVENT: &str = "fleet-specs-updated";
+static WORKER_LOOP_STARTED: AtomicBool = AtomicBool::new(false);
+static ACTIVE_WORKERS: AtomicUsize = AtomicUsize::new(0);
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TskTemplate {
+    pub id: String,
+    pub task_type: String,
+    pub name: String,
+    pub description: String,
+    pub markdown_template: String,
+    pub default_agent: String,
+    pub default_tier: String,
+    pub default_policy_id: String,
+    pub builtin: bool,
+    pub updated_at: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TskTask {
+    pub id: String,
+    pub title: String,
+    pub task_type: String,
+    pub template_id: Option<String>,
+    pub prompt: String,
+    pub rendered_prompt: String,
+    pub agent_kind: String,
+    pub repo_path: String,
+    pub tier: String,
+    pub policy_id: String,
+    pub verify_cmd: Option<String>,
+    pub auto_commit: bool,
+    pub branch_name: String,
+    pub worktree_path: Option<String>,
+    pub status: String,
+    pub priority: String,
+    pub exit_code: Option<i32>,
+    pub git_diff_stat: String,
+    pub commit_sha: Option<String>,
+    pub receipt_id: Option<String>,
+    pub output_tail: String,
+    pub created_at: String,
+    pub started_at: Option<String>,
+    pub finished_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct EnqueueTskInput {
+    pub title: String,
+    #[serde(default = "default_feat")]
+    pub task_type: String,
+    #[serde(default)]
+    pub template_id: Option<String>,
+    pub prompt: String,
+    #[serde(default = "default_agent")]
+    pub agent_kind: String,
+    pub repo_path: String,
+    #[serde(default = "default_tier")]
+    pub tier: String,
+    #[serde(default = "default_policy")]
+    pub policy_id: String,
+    #[serde(default)]
+    pub verify_cmd: Option<String>,
+    #[serde(default = "default_true")]
+    pub auto_commit: bool,
+    #[serde(default)]
+    pub branch_name: Option<String>,
+    #[serde(default = "default_priority")]
+    pub priority: String,
+}
+
+fn default_feat() -> String { "feat".into() }
+fn default_agent() -> String { "claude".into() }
+fn default_tier() -> String { "container".into() }
+fn default_policy() -> String { "pol-standard".into() }
+fn default_priority() -> String { "medium".into() }
+fn default_true() -> bool { true }
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TskWorkerStatus {
+    pub running: bool,
+    pub paused: bool,
+    pub max_workers: usize,
+    pub active_workers: usize,
+    pub queued_tasks: usize,
+    pub running_tasks: usize,
+    pub completed_tasks: usize,
+    pub failed_tasks: usize,
+}
+
+fn notify_channel() -> &'static tokio::sync::Notify {
+    static N: OnceLock<tokio::sync::Notify> = OnceLock::new();
+    N.get_or_init(tokio::sync::Notify::new)
+}
+
+fn open_tsk_db(path: &Path) -> Result<Connection, String> {
+    let conn = sandbox::open_sandbox_db(path)?;
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS tsk_templates (
+             id TEXT PRIMARY KEY,
+             data_json TEXT NOT NULL,
+             updated_at TEXT NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS tsk_tasks (
+             id TEXT PRIMARY KEY,
+             status TEXT NOT NULL,
+             priority_rank INTEGER NOT NULL DEFAULT 2,
+             data_json TEXT NOT NULL,
+             created_at TEXT NOT NULL,
+             updated_at TEXT NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS idx_tsk_tasks_queue ON tsk_tasks(status, priority_rank ASC, created_at ASC);
+         CREATE TABLE IF NOT EXISTS tsk_worker_cfg (
+             id INTEGER PRIMARY KEY CHECK (id = 1),
+             max_workers INTEGER NOT NULL DEFAULT 2,
+             paused INTEGER NOT NULL DEFAULT 0
+         );
+         INSERT OR IGNORE INTO tsk_worker_cfg (id, max_workers, paused) VALUES (1, 2, 0);",
+    )
+    .map_err(|e| e.to_string())?;
+    seed_default_templates(&conn)?;
+    Ok(conn)
+}
+
+fn builtin_templates() -> Vec<TskTemplate> {
+    let now = Utc::now().to_rfc3339();
+    let mk = |id: &str, kind: &str, name: &str, desc: &str, agent: &str, body: &str| TskTemplate {
+        id: id.into(),
+        task_type: kind.into(),
+        name: name.into(),
+        description: desc.into(),
+        markdown_template: body.into(),
+        default_agent: agent.into(),
+        default_tier: "container".into(),
+        default_policy_id: "pol-standard".into(),
+        builtin: true,
+        updated_at: now.clone(),
+    };
+    vec![
+        mk(
+            "tpl-tsk-feat",
+            "feat",
+            "Feature (`feat.md`)",
+            "Implement a new feature cleanly on an isolated branch and run verification.",
+            "claude",
+            "# Task: {{TITLE}} ({{TYPE}})\nBranch: `{{BRANCH}}`\n\n## Instructions\n{{PROMPT}}\n\n## Standards\n- Match existing project conventions and types.\n- Add or update focused unit tests.\n- Run verification (`{{VERIFY_CMD}}`) before finishing.",
+        ),
+        mk(
+            "tpl-tsk-fix",
+            "fix",
+            "Bugfix (`fix.md`)",
+            "Identify root cause, apply minimal fix, and add regression coverage.",
+            "claude",
+            "# Bugfix: {{TITLE}}\nBranch: `{{BRANCH}}`\n\n## Problem\n{{PROMPT}}\n\n## Standards\n- Diagnose the exact root cause before editing.\n- Add a regression test and run `{{VERIFY_CMD}}`.",
+        ),
+        mk(
+            "tpl-tsk-refactor",
+            "refactor",
+            "Refactor (`refactor.md`)",
+            "Restructure code while preserving 100% behavioral parity.",
+            "codex",
+            "# Refactor: {{TITLE}}\nBranch: `{{BRANCH}}`\n\n## Scope\n{{PROMPT}}\n\n## Standards\n- Preserve public APIs and verify with `{{VERIFY_CMD}}`.",
+        ),
+        mk(
+            "tpl-tsk-review",
+            "review",
+            "Audit & Review (`review.md`)",
+            "Read-only security, correctness, and edge-case audit.",
+            "codex",
+            "# Code Audit: {{TITLE}}\n\n## Focus\n{{PROMPT}}\n\nReport concrete defects with file and line references.",
+        ),
+        mk(
+            "tpl-tsk-test",
+            "test",
+            "Test Suite (`test.md`)",
+            "Expand automated unit and integration test coverage.",
+            "gemini",
+            "# Test Expansion: {{TITLE}}\nBranch: `{{BRANCH}}`\n\n## Target\n{{PROMPT}}\n\nRun `{{VERIFY_CMD}}` and ensure deterministic pass.",
+        ),
+        mk(
+            "tpl-tsk-docs",
+            "docs",
+            "Documentation (`docs.md`)",
+            "Update technical docs and architecture guides.",
+            "gemini",
+            "# Documentation: {{TITLE}}\nBranch: `{{BRANCH}}`\n\n{{PROMPT}}",
+        ),
+    ]
+}
+
+fn seed_default_templates(conn: &Connection) -> Result<(), String> {
+    for tpl in builtin_templates() {
+        let raw = serde_json::to_string(&tpl).map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT OR IGNORE INTO tsk_templates (id, data_json, updated_at) VALUES (?1, ?2, ?3)",
+            params![tpl.id, raw, tpl.updated_at],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+pub fn slugify(input: &str) -> String {
+    let s: String = input
+        .trim()
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let collapsed = s
+        .split('-')
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    let cut: String = collapsed.chars().take(28).collect();
+    if cut.is_empty() {
+        "task".into()
+    } else {
+        cut
+    }
+}
+
+pub fn render_template(
+    template_md: &str,
+    title: &str,
+    task_type: &str,
+    branch: &str,
+    prompt: &str,
+    verify_cmd: Option<&str>,
+) -> String {
+    template_md
+        .replace("{{TITLE}}", title)
+        .replace("{{TYPE}}", task_type)
+        .replace("{{BRANCH}}", branch)
+        .replace("{{PROMPT}}", prompt)
+        .replace("{{VERIFY_CMD}}", verify_cmd.unwrap_or("project test suite"))
+}
+
+fn priority_rank(priority: &str) -> i64 {
+    match priority.trim().to_lowercase().as_str() {
+        "urgent" => 0,
+        "high" => 1,
+        "low" => 3,
+        _ => 2,
+    }
+}
+
+pub fn list_templates_in(db_path: &Path) -> Result<Vec<TskTemplate>, String> {
+    let conn = open_tsk_db(db_path)?;
+    let mut stmt = conn
+        .prepare("SELECT data_json FROM tsk_templates ORDER BY builtin DESC, id ASC")
+        .map_err(|e| e.to_string())?;
+    let items = stmt
+        .query_map([], |r| r.get::<_, String>(0))
+        .map_err(|e| e.to_string())?
+        .filter_map(|r| r.ok().and_then(|s| serde_json::from_str(&s).ok()))
+        .collect();
+    Ok(items)
+}
+
+pub fn list_templates() -> Result<Vec<TskTemplate>, String> {
+    list_templates_in(&sandbox::sandbox_db_path()?)
+}
+
+pub fn upsert_template(mut tpl: TskTemplate) -> Result<TskTemplate, String> {
+    if tpl.id.trim().is_empty() {
+        tpl.id = format!("tpl-tsk-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    }
+    tpl.updated_at = Utc::now().to_rfc3339();
+    let conn = open_tsk_db(&sandbox::sandbox_db_path()?)?;
+    let raw = serde_json::to_string(&tpl).map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT INTO tsk_templates (id, data_json, updated_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT(id) DO UPDATE SET data_json = excluded.data_json, updated_at = excluded.updated_at",
+        params![tpl.id, raw, tpl.updated_at],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(tpl)
+}
+
+pub fn delete_template(id: &str) -> Result<bool, String> {
+    if id.starts_with("tpl-tsk-") && matches!(id, "tpl-tsk-feat" | "tpl-tsk-fix" | "tpl-tsk-refactor" | "tpl-tsk-review" | "tpl-tsk-test" | "tpl-tsk-docs") {
+        return Err("Built-in TSK templates cannot be deleted.".into());
+    }
+    let conn = open_tsk_db(&sandbox::sandbox_db_path()?)?;
+    let n = conn
+        .execute("DELETE FROM tsk_templates WHERE id = ?1", params![id])
+        .map_err(|e| e.to_string())?;
+    Ok(n > 0)
+}
+
+pub fn enqueue_task_in(db_path: &Path, input: EnqueueTskInput) -> Result<TskTask, String> {
+    if input.title.trim().is_empty() {
+        return Err("Task title is required.".into());
+    }
+    if input.prompt.trim().is_empty() {
+        return Err("Task prompt/command is required.".into());
+    }
+    let repo = PathBuf::from(input.repo_path.trim());
+    if !repo.is_dir() {
+        return Err(format!("Repository directory does not exist: {}", repo.display()));
+    }
+
+    let conn = open_tsk_db(db_path)?;
+    let short_id = uuid::Uuid::new_v4().simple().to_string()[..8].to_string();
+    let id = format!("tsk_{short_id}");
+    let task_type = if input.task_type.trim().is_empty() {
+        "feat".into()
+    } else {
+        slugify(&input.task_type)
+    };
+    let branch_name = input
+        .branch_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .unwrap_or_else(|| format!("tsk/{task_type}/{}-{short_id}", slugify(&input.title)));
+
+    let templates = list_templates_in(db_path)?;
+    let matched_tpl = input
+        .template_id
+        .as_deref()
+        .and_then(|tid| templates.iter().find(|t| t.id == tid))
+        .or_else(|| templates.iter().find(|t| t.task_type == task_type));
+
+    let rendered_prompt = if input.agent_kind == "shell" {
+        input.prompt.trim().to_string()
+    } else if let Some(tpl) = matched_tpl {
+        render_template(
+            &tpl.markdown_template,
+            input.title.trim(),
+            &task_type,
+            &branch_name,
+            input.prompt.trim(),
+            input.verify_cmd.as_deref(),
+        )
+    } else {
+        input.prompt.trim().to_string()
+    };
+
+    let now = Utc::now().to_rfc3339();
+    let task = TskTask {
+        id: id.clone(),
+        title: input.title.trim().to_string(),
+        task_type,
+        template_id: matched_tpl.map(|t| t.id.clone()),
+        prompt: input.prompt.trim().to_string(),
+        rendered_prompt,
+        agent_kind: input.agent_kind.trim().to_lowercase(),
+        repo_path: repo.to_string_lossy().to_string(),
+        tier: SandboxTier::parse(&input.tier).as_str().to_string(),
+        policy_id: if input.policy_id.trim().is_empty() {
+            "pol-standard".into()
+        } else {
+            input.policy_id.trim().to_string()
+        },
+        verify_cmd: input.verify_cmd.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+        auto_commit: input.auto_commit,
+        branch_name,
+        worktree_path: None,
+        status: "queued".into(),
+        priority: input.priority.clone(),
+        exit_code: None,
+        git_diff_stat: String::new(),
+        commit_sha: None,
+        receipt_id: None,
+        output_tail: String::new(),
+        created_at: now.clone(),
+        started_at: None,
+        finished_at: None,
+    };
+    save_task(&conn, &task)?;
+    Ok(task)
+}
+
+pub fn enqueue_task(app: AppHandle, input: EnqueueTskInput) -> Result<TskTask, String> {
+    ensure_worker_loop(app.clone());
+    let task = enqueue_task_in(&sandbox::sandbox_db_path()?, input)?;
+    let _ = app.emit(UPDATED_EVENT, ());
+    notify_channel().notify_waiters();
+    Ok(task)
+}
+
+fn save_task(conn: &Connection, task: &TskTask) -> Result<(), String> {
+    let raw = serde_json::to_string(task).map_err(|e| e.to_string())?;
+    let now = Utc::now().to_rfc3339();
+    conn.execute(
+        "INSERT INTO tsk_tasks (id, status, priority_rank, data_json, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(id) DO UPDATE SET
+           status = excluded.status,
+           priority_rank = excluded.priority_rank,
+           data_json = excluded.data_json,
+           updated_at = excluded.updated_at",
+        params![
+            task.id,
+            task.status,
+            priority_rank(&task.priority),
+            raw,
+            task.created_at,
+            now
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn list_tasks_in(db_path: &Path) -> Result<Vec<TskTask>, String> {
+    let conn = open_tsk_db(db_path)?;
+    let mut stmt = conn
+        .prepare("SELECT data_json FROM tsk_tasks ORDER BY created_at DESC LIMIT 200")
+        .map_err(|e| e.to_string())?;
+    let items = stmt
+        .query_map([], |r| r.get::<_, String>(0))
+        .map_err(|e| e.to_string())?
+        .filter_map(|r| r.ok().and_then(|s| serde_json::from_str(&s).ok()))
+        .collect();
+    Ok(items)
+}
+
+pub fn list_tasks() -> Result<Vec<TskTask>, String> {
+    list_tasks_in(&sandbox::sandbox_db_path()?)
+}
+
+pub fn cancel_task(app: AppHandle, id: &str) -> Result<TskTask, String> {
+    let db = sandbox::sandbox_db_path()?;
+    let conn = open_tsk_db(&db)?;
+    let mut task = get_task_conn(&conn, id)?;
+    task.status = "cancelled".into();
+    task.finished_at = Some(Utc::now().to_rfc3339());
+    save_task(&conn, &task)?;
+    let _ = app.emit(UPDATED_EVENT, ());
+    Ok(task)
+}
+
+pub fn retry_task(app: AppHandle, id: &str) -> Result<TskTask, String> {
+    ensure_worker_loop(app.clone());
+    let db = sandbox::sandbox_db_path()?;
+    let conn = open_tsk_db(&db)?;
+    let mut task = get_task_conn(&conn, id)?;
+    task.status = "queued".into();
+    task.exit_code = None;
+    task.finished_at = None;
+    save_task(&conn, &task)?;
+    let _ = app.emit(UPDATED_EVENT, ());
+    notify_channel().notify_waiters();
+    Ok(task)
+}
+
+pub fn delete_task(app: AppHandle, id: &str) -> Result<bool, String> {
+    let db = sandbox::sandbox_db_path()?;
+    let conn = open_tsk_db(&db)?;
+    if let Ok(task) = get_task_conn(&conn, id) {
+        if let Some(wt) = task.worktree_path.as_deref() {
+            let _ = Command::new("git")
+                .args(["worktree", "remove", "--force", wt])
+                .current_dir(&task.repo_path)
+                .output();
+        }
+    }
+    let n = conn
+        .execute("DELETE FROM tsk_tasks WHERE id = ?1", params![id])
+        .map_err(|e| e.to_string())?;
+    let _ = app.emit(UPDATED_EVENT, ());
+    Ok(n > 0)
+}
+
+fn get_task_conn(conn: &Connection, id: &str) -> Result<TskTask, String> {
+    let raw: String = conn
+        .query_row("SELECT data_json FROM tsk_tasks WHERE id = ?1", params![id], |r| r.get(0))
+        .map_err(|_| format!("TSK task '{id}' not found"))?;
+    serde_json::from_str(&raw).map_err(|e| e.to_string())
+}
+
+pub fn worker_status_in(db_path: &Path) -> Result<TskWorkerStatus, String> {
+    let conn = open_tsk_db(db_path)?;
+    let (max_w, paused): (i64, i64) = conn
+        .query_row("SELECT max_workers, paused FROM tsk_worker_cfg WHERE id = 1", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap_or((2, 0));
+    let count = |st: &str| -> usize {
+        conn.query_row("SELECT COUNT(*) FROM tsk_tasks WHERE status = ?1", params![st], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap_or(0) as usize
+    };
+    Ok(TskWorkerStatus {
+        running: WORKER_LOOP_STARTED.load(Ordering::Relaxed) && paused == 0,
+        paused: paused != 0,
+        max_workers: max_w.clamp(1, 8) as usize,
+        active_workers: ACTIVE_WORKERS.load(Ordering::Relaxed),
+        queued_tasks: count("queued"),
+        running_tasks: count("running"),
+        completed_tasks: count("succeeded"),
+        failed_tasks: count("failed"),
+    })
+}
+
+pub fn worker_status(app: AppHandle) -> Result<TskWorkerStatus, String> {
+    ensure_worker_loop(app);
+    worker_status_in(&sandbox::sandbox_db_path()?)
+}
+
+pub fn configure_worker(
+    app: AppHandle,
+    max_workers: Option<usize>,
+    paused: Option<bool>,
+) -> Result<TskWorkerStatus, String> {
+    ensure_worker_loop(app.clone());
+    let db = sandbox::sandbox_db_path()?;
+    let conn = open_tsk_db(&db)?;
+    if let Some(mw) = max_workers {
+        conn.execute(
+            "UPDATE tsk_worker_cfg SET max_workers = ?1 WHERE id = 1",
+            params![mw.clamp(1, 8) as i64],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    if let Some(p) = paused {
+        conn.execute(
+            "UPDATE tsk_worker_cfg SET paused = ?1 WHERE id = 1",
+            params![if p { 1 } else { 0 }],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    notify_channel().notify_waiters();
+    let _ = app.emit(UPDATED_EVENT, ());
+    worker_status_in(&db)
+}
+
+// ── Single-Task Isolated Execution (`tsk run`) ───────────────────────────────
+
+fn build_agent_command(agent_kind: &str, rendered_prompt: &str) -> (String, Vec<String>) {
+    match agent_kind {
+        "claude" => (
+            "claude".into(),
+            vec!["-p".into(), rendered_prompt.into(), "--output-format".into(), "text".into()],
+        ),
+        "codex" => ("codex".into(), vec!["exec".into(), rendered_prompt.into()]),
+        "gemini" => ("gemini".into(), vec!["-p".into(), rendered_prompt.into()]),
+        "opencode" => ("opencode".into(), vec!["run".into(), rendered_prompt.into()]),
+        _ => ("sh".into(), vec!["-lc".into(), rendered_prompt.into()]),
+    }
+}
+
+fn prepare_worktree(repo_path: &Path, worktree_base: &Path, task_id: &str, branch: &str) -> PathBuf {
+    let git_dir = repo_path.join(".git");
+    if !git_dir.exists() {
+        return repo_path.to_path_buf();
+    }
+    let wt_dir = worktree_base.join(task_id);
+    if wt_dir.exists() {
+        let _ = std::fs::remove_dir_all(&wt_dir);
+    }
+    let out = Command::new("git")
+        .args([
+            "worktree",
+            "add",
+            "-B",
+            branch,
+            &wt_dir.to_string_lossy(),
+        ])
+        .current_dir(repo_path)
+        .output();
+    if out.map(|o| o.status.success()).unwrap_or(false) && wt_dir.is_dir() {
+        wt_dir
+    } else {
+        repo_path.to_path_buf()
+    }
+}
+
+pub async fn run_claimed_task_in(
+    db_path: &Path,
+    wt_root: &Path,
+    mut task: TskTask,
+) -> Result<TskTask, String> {
+    let repo = PathBuf::from(&task.repo_path);
+    let exec_dir = prepare_worktree(&repo, wt_root, &task.id, &task.branch_name);
+    if exec_dir != repo {
+        task.worktree_path = Some(exec_dir.to_string_lossy().to_string());
+    }
+
+    let (program, args) = build_agent_command(&task.agent_kind, &task.rendered_prompt);
+    let tier = SandboxTier::parse(&task.tier);
+
+    let run_outcome = sandbox::execute_with_policy_in(
+        db_path,
+        Some(&task.id),
+        &task.policy_id,
+        tier,
+        &task.agent_kind,
+        &program,
+        &args,
+        &repo,
+        &exec_dir,
+        Some(task.branch_name.clone()),
+        600,
+        false,
+        &HashMap::new(),
+    )
+    .await;
+
+    match run_outcome {
+        Ok((res, receipt)) => {
+            let mut combined_out = format!(
+                "[{} · driver={} · egress={}]\n{}",
+                receipt.tier, receipt.isolation_driver, receipt.egress_mode, res.stdout_tail
+            );
+            if !res.stderr_tail.trim().is_empty() {
+                combined_out.push_str("\n--- stderr ---\n");
+                combined_out.push_str(&res.stderr_tail);
+            }
+            let mut final_code = res.exit_code;
+
+            // Optional verification command inside the same sandbox tier
+            if final_code == 0 {
+                if let Some(vcmd) = task.verify_cmd.clone() {
+                    if let Ok((vres, _)) = sandbox::execute_with_policy_in(
+                        db_path,
+                        Some(&task.id),
+                        &task.policy_id,
+                        tier,
+                        "shell",
+                        "sh",
+                        &["-lc".into(), vcmd.clone()],
+                        &repo,
+                        &exec_dir,
+                        Some(task.branch_name.clone()),
+                        300,
+                        false,
+                        &HashMap::new(),
+                    )
+                    .await
+                    {
+                        final_code = vres.exit_code;
+                        combined_out.push_str(&format!(
+                            "\n--- verify ({vcmd}) exit={} ---\n{}",
+                            vres.exit_code, vres.stdout_tail
+                        ));
+                        if !vres.stderr_tail.trim().is_empty() {
+                            combined_out.push('\n');
+                            combined_out.push_str(&vres.stderr_tail);
+                        }
+                    }
+                }
+            }
+
+            // Optional auto-commit onto the isolated task branch
+            if final_code == 0 && task.auto_commit && exec_dir != repo {
+                let dirty = Command::new("git")
+                    .args(["status", "--porcelain"])
+                    .current_dir(&exec_dir)
+                    .output()
+                    .ok()
+                    .map(|o| !o.stdout.is_empty())
+                    .unwrap_or(false);
+                if dirty {
+                    let _ = Command::new("git")
+                        .args(["add", "-A"])
+                        .current_dir(&exec_dir)
+                        .output();
+                    let msg = format!("tsk({}): {}", task.task_type, task.title);
+                    let _ = Command::new("git")
+                        .args([
+                            "-c", "user.name=HiveDock TSK",
+                            "-c", "user.email=tsk@hive.untouched.dev",
+                            "commit", "-m", &msg,
+                        ])
+                        .current_dir(&exec_dir)
+                        .output();
+                    task.commit_sha = Command::new("git")
+                        .args(["rev-parse", "--short", "HEAD"])
+                        .current_dir(&exec_dir)
+                        .output()
+                        .ok()
+                        .filter(|o| o.status.success())
+                        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+                }
+            }
+
+            task.exit_code = Some(final_code);
+            task.git_diff_stat = receipt.git_diff_stat;
+            task.receipt_id = Some(receipt.id);
+            task.output_tail = combined_out;
+            task.status = if final_code == 0 && !res.timed_out {
+                "succeeded".into()
+            } else {
+                "failed".into()
+            };
+        }
+        Err(err) => {
+            task.exit_code = Some(-1);
+            task.status = "failed".into();
+            task.output_tail = format!("Sandbox policy / execution rejected: {err}");
+        }
+    }
+
+    task.finished_at = Some(Utc::now().to_rfc3339());
+    let conn = open_tsk_db(db_path)?;
+    save_task(&conn, &task)?;
+    Ok(task)
+}
+
+fn claim_next_queued(db_path: &Path) -> Result<Option<TskTask>, String> {
+    let conn = open_tsk_db(db_path)?;
+    let (max_w, paused): (i64, i64) = conn
+        .query_row("SELECT max_workers, paused FROM tsk_worker_cfg WHERE id = 1", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap_or((2, 0));
+    if paused != 0 || ACTIVE_WORKERS.load(Ordering::Relaxed) >= max_w.clamp(1, 8) as usize {
+        return Ok(None);
+    }
+    let row: Option<String> = conn
+        .query_row(
+            "SELECT data_json FROM tsk_tasks WHERE status = 'queued' ORDER BY priority_rank ASC, created_at ASC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let Some(raw) = row else {
+        return Ok(None);
+    };
+    let mut task: TskTask = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+    task.status = "running".into();
+    task.started_at = Some(Utc::now().to_rfc3339());
+    save_task(&conn, &task)?;
+    Ok(Some(task))
+}
+
+pub fn ensure_worker_loop(app: AppHandle) {
+    if WORKER_LOOP_STARTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    crate::web_runtime::async_runtime::spawn(async move {
+        loop {
+            let db_ok = sandbox::sandbox_db_path();
+            let wt_ok = sandbox::worktree_root();
+            if let (Ok(db_path), Ok(wt_root)) = (db_ok, wt_ok) {
+                while let Ok(Some(task)) = claim_next_queued(&db_path) {
+                    ACTIVE_WORKERS.fetch_add(1, Ordering::SeqCst);
+                    let _ = app.emit(UPDATED_EVENT, ());
+                    let app_cl = app.clone();
+                    let db_cl = db_path.clone();
+                    let wt_cl = wt_root.clone();
+                    crate::web_runtime::async_runtime::spawn(async move {
+                        let _ = run_claimed_task_in(&db_cl, &wt_cl, task).await;
+                        ACTIVE_WORKERS.fetch_sub(1, Ordering::SeqCst);
+                        let _ = app_cl.emit(UPDATED_EVENT, ());
+                        notify_channel().notify_waiters();
+                    });
+                }
+            }
+            tokio::select! {
+                _ = notify_channel().notified() => {},
+                _ = tokio::time::sleep(Duration::from_secs(3)) => {},
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn tsk_template_worktree_isolation_and_auto_commit_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("tsk.sqlite3");
+        let wt_root = dir.path().join("worktrees");
+        std::fs::create_dir_all(&wt_root).unwrap();
+
+        // Initialize real temporary Git repo
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        Command::new("git").arg("init").current_dir(&repo).output().unwrap();
+        std::fs::write(repo.join("README.md"), "# Demo\n").unwrap();
+        Command::new("git").args(["add", "-A"]).current_dir(&repo).output().unwrap();
+        Command::new("git")
+            .args([
+                "-c", "user.name=Test",
+                "-c", "user.email=test@example.com",
+                "commit", "-m", "init",
+            ])
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+
+        let queued = enqueue_task_in(
+            &db,
+            EnqueueTskInput {
+                title: "Add feature file".into(),
+                task_type: "feat".into(),
+                template_id: None,
+                prompt: "echo 'pub fn ok() {}' > feature.rs".into(),
+                agent_kind: "shell".into(),
+                repo_path: repo.to_string_lossy().to_string(),
+                tier: "worktree".into(),
+                policy_id: "pol-standard".into(),
+                verify_cmd: Some("test -f feature.rs".into()),
+                auto_commit: true,
+                branch_name: None,
+                priority: "high".into(),
+            },
+        )
+        .unwrap();
+        assert!(queued.branch_name.starts_with("tsk/feat/add-feature-file-"));
+
+        let claimed = claim_next_queued(&db).unwrap().unwrap();
+        let done = run_claimed_task_in(&db, &wt_root, claimed).await.unwrap();
+        assert_eq!(done.status, "succeeded", "task failed: {}", done.output_tail);
+        assert!(done.commit_sha.is_some(), "expected auto-commit on isolated branch");
+        assert!(!repo.join("feature.rs").exists(), "host repo working tree must remain untouched!");
+        assert!(done.receipt_id.is_some());
+    }
+}

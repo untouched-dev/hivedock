@@ -14,11 +14,15 @@ use crate::events;
 use crate::fleet_specs;
 use crate::hippo_engine;
 use crate::hotplug;
+use crate::k2p_catalog::{self, ToolTier};
+use crate::k2p_engine::K2pStore;
 use crate::knowledge_vault;
 use crate::llm;
 use crate::plaza_server;
 use crate::runner_engine;
+use crate::sandbox;
 use crate::skillcorpus;
+use crate::tsk_engine;
 use crate::webdav;
 use crate::workspace_board;
 use crate::web_runtime::AppHandle;
@@ -44,21 +48,27 @@ fn mcp_sessions() -> &'static Mutex<HashSet<String>> {
 }
 
 fn required_scope_for_tool(name: &str) -> &'static str {
+    if k2p_catalog::is_k2p_tool(name) {
+        return k2p_catalog::classify_tier(name).required_scope();
+    }
     match name {
         "hub_context" | "skillcorpus_match" | "knowledge_preamble" | "code_graph_fras"
         | "vault_log" | "hippo_recall" | "aoci_validate"
         | "llm_providers_list" | "llm_models_list"
         | "ws_pods_list" | "ws_pod_messages"
         | "hippo_question_list" | "ws_approvals_list"
-        | "plaza_cards_list" | "runner_presets" | "webdav_status" => "mcp:read",
+        | "plaza_cards_list" | "runner_presets" | "webdav_status"
+        | "discover" | "execute_read"
+        | "sandbox_probe" | "sandbox_policies_list" | "sandbox_receipts_list"
+        | "tsk_tasks_list" | "tsk_worker_status" => "mcp:read",
         "knowledge_save" | "knowledge_import_agent_files" | "vault_commit" => "knowledge:write",
         "code_graph_draft_memory" | "aoci_generate" => "code:write",
         "hippo_remember" | "hippo_outcome" => "memory:write",
         "ws_issue_create" | "ws_pod_post" | "ws_pod_create" | "ws_pod_claim"
         | "hippo_question_post" | "hippo_question_resolve"
         | "ws_approval_create" | "ws_approval_resolve"
-        | "fleet_task_upsert" => "workspace:write",
-        "fleet_spec_verify" | "fleet_task_run" | "hotplug_invoke" | "llm_chat" => "runner:exec",
+        | "fleet_task_upsert" | "execute_write" => "workspace:write",
+        "fleet_spec_verify" | "fleet_task_run" | "hotplug_invoke" | "llm_chat" | "tsk_task_enqueue" => "runner:exec",
         "system_doctor" => "admin:read",
         _ => "mcp:write",
     }
@@ -257,18 +267,6 @@ pub struct JsonRpcRequest {
     pub method: String,
     #[serde(default)]
     pub params: Value,
-}
-
-fn rpc_ok(id: Value, result: Value) -> Response {
-    (
-        StatusCode::OK,
-        Json(json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": result
-        })),
-    )
-        .into_response()
 }
 
 fn rpc_err(id: Value, code: i64, message: &str) -> Response {
@@ -735,6 +733,81 @@ fn mcp_tools_list() -> Value {
         .cloned()
         .unwrap_or_default(),
     );
+
+    // TSK + Sharbh Multi-Tier Sandbox MCP tools
+    tools.extend(
+        json!([
+            {
+                "name": "sandbox_probe",
+                "description": "Probe Sharbh Multi-Tier Sandbox tiers (Tier 1 Container hivedock-agents:8090, Tier 2 OS-Native bwrap, Tier 3 Git-Worktree).",
+                "inputSchema": { "type": "object", "properties": {} }
+            },
+            {
+                "name": "sandbox_policies_list",
+                "description": "List Sharbh Cedar-style fail-closed sandbox policies (airgapped, gateway_only, human-gated).",
+                "inputSchema": { "type": "object", "properties": {} }
+            },
+            {
+                "name": "sandbox_receipts_list",
+                "description": "List immutable Sharbh sandbox execution audit receipts.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": { "limit": { "type": "integer", "default": 30 } }
+                }
+            },
+            {
+                "name": "tsk_task_enqueue",
+                "description": "Delegate an autonomous coding task to a CLI agent (claude/codex/gemini/opencode/shell) on an isolated Git-Worktree branch inside a Sharbh Sandbox Tier.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "title": { "type": "string" },
+                        "task_type": { "type": "string", "default": "feat" },
+                        "prompt": { "type": "string" },
+                        "agent_kind": { "type": "string", "default": "claude" },
+                        "repo_path": { "type": "string" },
+                        "tier": { "type": "string", "default": "container" },
+                        "policy_id": { "type": "string", "default": "pol-standard" },
+                        "verify_cmd": { "type": "string" },
+                        "auto_commit": { "type": "boolean", "default": true },
+                        "priority": { "type": "string", "default": "medium" }
+                    },
+                    "required": ["title", "prompt", "repo_path"]
+                }
+            },
+            {
+                "name": "tsk_tasks_list",
+                "description": "List queued, running, and completed TSK sandboxed agent tasks.",
+                "inputSchema": { "type": "object", "properties": {} }
+            },
+            {
+                "name": "tsk_worker_status",
+                "description": "Inspect the parallel TSK background worker pool status and active worker count.",
+                "inputSchema": { "type": "object", "properties": {} }
+            }
+        ])
+        .as_array()
+        .cloned()
+        .unwrap_or_default(),
+    );
+
+    // Know2Plan BM25 Smart Discovery meta-tools + all 279 Live Catalog functions
+    tools.extend(k2p_catalog::mcp_discovery_meta_tools());
+    let mut seen: HashSet<String> = tools
+        .iter()
+        .filter_map(|t| t.get("name").and_then(Value::as_str).map(String::from))
+        .collect();
+    for def in k2p_catalog::catalog_definitions() {
+        if seen.insert(def.name.to_string()) {
+            tools.push(json!({
+                "name": def.name,
+                "description": def.description,
+                "inputSchema": def.input_schema,
+                "annotations": def.annotations,
+            }));
+        }
+    }
+
     json!({ "tools": tools })
 }
 
@@ -742,12 +815,60 @@ pub async fn http_mcp_handler(
     State(app): State<AppHandle>,
     principal_ext: Option<Extension<Principal>>,
     headers: HeaderMap,
-    Json(req): Json<JsonRpcRequest>,
+    Json(raw): Json<Value>,
 ) -> Response {
     let principal = principal_ext
         .map(|Extension(p)| p)
         .unwrap_or_else(Principal::local_dev);
 
+    // Support JSON-RPC 2.0 batch arrays (used by Cloud-MCP single-roundtrip probe!)
+    if let Some(arr) = raw.as_array() {
+        let mut results = Vec::with_capacity(arr.len());
+        let mut last_session: Option<String> = None;
+        for item in arr {
+            let Ok(req) = serde_json::from_value::<JsonRpcRequest>(item.clone()) else {
+                results.push(json!({
+                    "jsonrpc": "2.0",
+                    "id": Value::Null,
+                    "error": { "code": -32600, "message": "Invalid Request" }
+                }));
+                continue;
+            };
+            let (val, sid) = handle_single_mcp(&app, &principal, &headers, req).await;
+            if sid.is_some() {
+                last_session = sid;
+            }
+            results.push(val);
+        }
+        let mut resp = (StatusCode::OK, Json(Value::Array(results))).into_response();
+        if let Some(sid) = last_session {
+            if let Ok(val) = HeaderValue::from_str(&sid) {
+                resp.headers_mut().insert(MCP_SESSION_HEADER, val);
+            }
+        }
+        return resp;
+    }
+
+    let req: JsonRpcRequest = match serde_json::from_value(raw) {
+        Ok(r) => r,
+        Err(e) => return rpc_err(Value::Null, -32600, &format!("Invalid Request: {e}")),
+    };
+    let (body, sid) = handle_single_mcp(&app, &principal, &headers, req).await;
+    let mut resp = (StatusCode::OK, Json(body)).into_response();
+    if let Some(sid) = sid {
+        if let Ok(val) = HeaderValue::from_str(&sid) {
+            resp.headers_mut().insert(MCP_SESSION_HEADER, val);
+        }
+    }
+    resp
+}
+
+async fn handle_single_mcp(
+    app: &AppHandle,
+    principal: &Principal,
+    headers: &HeaderMap,
+    req: JsonRpcRequest,
+) -> (Value, Option<String>) {
     match req.method.as_str() {
         "initialize" => {
             let client_ver = req
@@ -764,25 +885,28 @@ pub async fn http_mcp_handler(
             if let Ok(mut s) = mcp_sessions().lock() {
                 s.insert(session_id.clone());
             }
-            let mut resp = rpc_ok(
-                req.id,
+            (
                 json!({
-                    "protocolVersion": negotiated,
-                    "capabilities": { "tools": {} },
-                    "serverInfo": {
-                        "name": "hivedock-mango-hub",
-                        "version": env!("CARGO_PKG_VERSION")
+                    "jsonrpc": "2.0",
+                    "id": req.id,
+                    "result": {
+                        "protocolVersion": negotiated,
+                        "capabilities": { "tools": {} },
+                        "serverInfo": {
+                            "name": "hivedock-mango-hub",
+                            "version": env!("CARGO_PKG_VERSION")
+                        }
                     }
                 }),
-            );
-            if let Ok(val) = HeaderValue::from_str(&session_id) {
-                resp.headers_mut().insert(MCP_SESSION_HEADER, val);
-            }
-            resp
+                Some(session_id),
+            )
         }
-        "notifications/initialized" | "ping" => rpc_ok(req.id, json!({})),
+        "notifications/initialized" | "ping" => (
+            json!({ "jsonrpc": "2.0", "id": req.id, "result": {} }),
+            None,
+        ),
         "tools/list" => {
-            let _ = &headers;
+            let _ = headers;
             let mut payload = mcp_tools_list();
             if let Some(tools) = payload.get_mut("tools").and_then(|v| v.as_array_mut()) {
                 tools.retain(|t| {
@@ -790,9 +914,11 @@ pub async fn http_mcp_handler(
                     principal.has_scope(required_scope_for_tool(n))
                 });
             }
-            rpc_ok(req.id, payload)
+            (json!({ "jsonrpc": "2.0", "id": req.id, "result": payload }), None)
         }
         "tools/call" => {
+            let app = app.clone();
+            let principal = principal.clone();
             let name = req.params.get("name").and_then(|v| v.as_str()).unwrap_or("");
             let scope = required_scope_for_tool(name);
             let args = req.params.get("arguments").cloned().unwrap_or_else(|| json!({}));
@@ -800,12 +926,16 @@ pub async fn http_mcp_handler(
 
             if let Err(err) = auth::authorize(&principal, scope, proj_id) {
                 auth::record_audit(&principal, "mcp.tools_call", name, proj_id, false, &err).await;
-                return rpc_ok(
-                    req.id,
+                return (
                     json!({
-                        "content": [{ "type": "text", "text": err }],
-                        "isError": true
+                        "jsonrpc": "2.0",
+                        "id": req.id,
+                        "result": {
+                            "content": [{ "type": "text", "text": err }],
+                            "isError": true
+                        }
                     }),
+                    None,
                 );
             }
             auth::record_audit(&principal, "mcp.tools_call", name, proj_id, true, scope).await;
@@ -1119,27 +1249,109 @@ pub async fn http_mcp_handler(
                     webdav::webdav_status()
                         .and_then(|s| serde_json::to_string_pretty(&s).map_err(|e| e.to_string()))
                 }
+                "sandbox_probe" => {
+                    sandbox::sandbox_probe()
+                        .await
+                        .and_then(|s| serde_json::to_string_pretty(&s).map_err(|e| e.to_string()))
+                }
+                "sandbox_policies_list" => {
+                    sandbox::list_policies()
+                        .and_then(|p| serde_json::to_string_pretty(&p).map_err(|e| e.to_string()))
+                }
+                "sandbox_receipts_list" => {
+                    let lim = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(30) as usize;
+                    sandbox::list_receipts(lim)
+                        .and_then(|r| serde_json::to_string_pretty(&r).map_err(|e| e.to_string()))
+                }
+                "tsk_task_enqueue" => {
+                    match serde_json::from_value::<tsk_engine::EnqueueTskInput>(args) {
+                        Ok(inp) => tsk_engine::enqueue_task(app, inp)
+                            .and_then(|t| serde_json::to_string_pretty(&t).map_err(|e| e.to_string())),
+                        Err(e) => Err(format!("Invalid arguments: {e}")),
+                    }
+                }
+                "tsk_tasks_list" => {
+                    tsk_engine::list_tasks()
+                        .and_then(|t| serde_json::to_string_pretty(&t).map_err(|e| e.to_string()))
+                }
+                "tsk_worker_status" => {
+                    tsk_engine::worker_status(app)
+                        .and_then(|s| serde_json::to_string_pretty(&s).map_err(|e| e.to_string()))
+                }
+                "discover" => {
+                    let q = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+                    let lim = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(10) as usize;
+                    serde_json::to_string_pretty(&k2p_catalog::discover_tools(q, lim)).map_err(|e| e.to_string())
+                }
+                "execute_read" => {
+                    match K2pStore::open_default() {
+                        Ok(store) => k2p_catalog::execute_tiered(&store, ToolTier::Read, &args)
+                            .await
+                            .and_then(|v| serde_json::to_string_pretty(&v).map_err(|e| e.to_string())),
+                        Err(e) => Err(e),
+                    }
+                }
+                "execute_write" => {
+                    match K2pStore::open_default() {
+                        Ok(store) => k2p_catalog::execute_tiered(&store, ToolTier::Write, &args)
+                            .await
+                            .and_then(|v| serde_json::to_string_pretty(&v).map_err(|e| e.to_string())),
+                        Err(e) => Err(e),
+                    }
+                }
+                "execute_destructive" => {
+                    match K2pStore::open_default() {
+                        Ok(store) => k2p_catalog::execute_tiered(&store, ToolTier::Destructive, &args)
+                            .await
+                            .and_then(|v| serde_json::to_string_pretty(&v).map_err(|e| e.to_string())),
+                        Err(e) => Err(e),
+                    }
+                }
+                other if k2p_catalog::is_k2p_tool(other) => {
+                    match K2pStore::open_default() {
+                        Ok(store) => store
+                            .execute_async(other, &args)
+                            .await
+                            .and_then(|v| serde_json::to_string_pretty(&v).map_err(|e| e.to_string())),
+                        Err(e) => Err(e),
+                    }
+                }
                 other => Err(format!("Unknown tool '{other}'")),
             };
 
             match result {
-                Ok(text) => rpc_ok(
-                    req.id,
+                Ok(text) => (
                     json!({
-                        "content": [{ "type": "text", "text": text }],
-                        "isError": false
+                        "jsonrpc": "2.0",
+                        "id": req.id,
+                        "result": {
+                            "content": [{ "type": "text", "text": text }],
+                            "isError": false
+                        }
                     }),
+                    None,
                 ),
-                Err(err) => rpc_ok(
-                    req.id,
+                Err(err) => (
                     json!({
-                        "content": [{ "type": "text", "text": err }],
-                        "isError": true
+                        "jsonrpc": "2.0",
+                        "id": req.id,
+                        "result": {
+                            "content": [{ "type": "text", "text": err }],
+                            "isError": true
+                        }
                     }),
+                    None,
                 ),
             }
         }
-        other => rpc_err(req.id, -32601, &format!("Method not found: {other}")),
+        other => (
+            json!({
+                "jsonrpc": "2.0",
+                "id": req.id,
+                "error": { "code": -32601, "message": format!("Method not found: {other}") }
+            }),
+            None,
+        ),
     }
 }
 
@@ -1204,10 +1416,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mcp_tools_list_exposes_all_38_hub_tools() {
+    fn mcp_tools_list_exposes_all_hub_tsk_sharbh_and_279_k2p_tools() {
         let payload = mcp_tools_list();
         let tools = payload["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 38);
+        assert_eq!(tools.len(), 327);
         let names: HashSet<&str> = tools
             .iter()
             .filter_map(|t| t["name"].as_str())
@@ -1231,8 +1443,26 @@ mod tests {
             "plaza_card_publish",
             "runner_presets",
             "webdav_status",
+            "sandbox_probe",
+            "sandbox_policies_list",
+            "sandbox_receipts_list",
+            "tsk_task_enqueue",
+            "tsk_tasks_list",
+            "tsk_worker_status",
+            "discover",
+            "execute_read",
+            "execute_write",
+            "execute_destructive",
+            "accept_intake_request",
+            "create_ai_agent",
+            "run_ai_agent",
+            "create_agent_workflow",
+            "view_issue_images",
         ] {
             assert!(names.contains(required), "missing MCP tool: {required}");
+        }
+        for &k2p_name in crate::k2p_catalog::EXACT_279_NAMES.iter() {
+            assert!(names.contains(k2p_name), "missing Know2Plan tool: {k2p_name}");
         }
     }
 }

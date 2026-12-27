@@ -1,7 +1,7 @@
 FROM node:24-bookworm-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates curl git jq python3 ripgrep \
+    bubblewrap ca-certificates curl git jq python3 ripgrep \
     && rm -rf /var/lib/apt/lists/*
 
 ENV NPM_CONFIG_PREFIX=/opt/agents-image
@@ -13,34 +13,221 @@ RUN mkdir -p /opt/agents-image /opt/agents \
     && chmod -R a+rX /opt/agents-image \
     && chown 1000:1000 /opt/agents
 
+RUN cat > /usr/local/bin/sandbox-daemon.py <<'PY'
+#!/usr/bin/env python3
+"""Authenticated Sharbh/TSK Container Sandbox Daemon for HiveDock CLI Agents."""
+import hmac
+import json
+import os
+import shutil
+import subprocess
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+PORT = int(os.environ.get("SANDBOX_PORT", "8090"))
+MAX_OUT = 64 * 1024
+SECRET_FILE = "/run/secrets/hivedock_api_key"
+MANIFEST_KEY_FILE = "/run/secrets/manifest_agent_key"
+
+
+def read_secret(path):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def probe_bwrap():
+    if not shutil.which("bwrap"):
+        return False
+    try:
+        res = subprocess.run(
+            ["bwrap", "--ro-bind", "/", "/", "--tmpfs", "/tmp", "/bin/true"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=3,
+        )
+        return res.returncode == 0
+    except Exception:
+        return False
+
+
+BWRAP_CAPABLE = probe_bwrap()
+
+
+def clean_env(egress_mode, extra):
+    env = {
+        "PATH": os.environ.get(
+            "PATH",
+            "/opt/agents/bin:/usr/local/bin:/usr/bin:/bin",
+        ),
+        "LANG": "C.UTF-8",
+        "HOME": "/tmp",
+        "NO_COLOR": "1",
+    }
+    if egress_mode != "airgapped":
+        mk = read_secret(MANIFEST_KEY_FILE)
+        if mk:
+            env["OPENAI_API_KEY"] = mk
+            env["ANTHROPIC_API_KEY"] = mk
+            env["GEMINI_API_KEY"] = mk
+        env["OPENAI_BASE_URL"] = os.environ.get("OPENAI_BASE_URL", "https://gateway.untouched.dev/v1")
+        env["ANTHROPIC_BASE_URL"] = os.environ.get("ANTHROPIC_BASE_URL", "https://gateway.untouched.dev")
+    if isinstance(extra, dict):
+        for k, v in extra.items():
+            ku = str(k).upper()
+            if any(tok in ku for tok in ("SECRET", "TOKEN", "PASSWORD", "API_KEY")) or ku.startswith(("HIVEDOCK_", "AGORA_")):
+                continue
+            env[str(k)] = str(v)
+    return env
+
+
+def tail_utf8(data):
+    text = data.decode("utf-8", errors="replace")
+    if len(data) <= MAX_OUT:
+        return text
+    return "...[truncated]...\n" + data[-MAX_OUT:].decode("utf-8", errors="replace")
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        return
+
+    def send_json(self, code, payload):
+        raw = json.dumps(payload).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def authorized(self):
+        expected = read_secret(SECRET_FILE)
+        if not expected:
+            return False
+        hdr = self.headers.get("Authorization", "")
+        if not hdr.startswith("Bearer "):
+            return False
+        provided = hdr[7:].strip()
+        return hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8"))
+
+    def do_GET(self):
+        if self.path == "/health":
+            agents = [a for a in ("claude", "codex", "gemini", "opencode") if shutil.which(a)]
+            self.send_json(200, {
+                "status": "ok",
+                "tier": "container",
+                "bwrap_capable": BWRAP_CAPABLE,
+                "bwrap_binary": bool(shutil.which("bwrap")),
+                "agents": agents,
+            })
+            return
+        self.send_json(404, {"error": "Not found"})
+
+    def do_POST(self):
+        if self.path != "/exec":
+            self.send_json(404, {"error": "Not found"})
+            return
+        if not self.authorized():
+            self.send_json(401, {"error": "Unauthorized"})
+            return
+        length = int(self.headers.get("Content-Length", "0"))
+        body = json.loads(self.rfile.read(length).decode("utf-8")) if length > 0 else {}
+        program = str(body.get("program", "")).strip()
+        args = [str(x) for x in body.get("args", [])]
+        cwd = str(body.get("cwd", "/tmp")).strip() or "/tmp"
+        timeout_secs = max(1, min(3600, int(body.get("timeout_secs", 120))))
+        egress_mode = str(body.get("egress_mode", "gateway_only"))
+        extra_env = body.get("env", {})
+
+        if not program:
+            self.send_json(400, {"error": "program is required"})
+            return
+        if not os.path.isdir(cwd):
+            self.send_json(400, {"error": f"Sandbox cwd does not exist: {cwd}"})
+            return
+
+        env = clean_env(egress_mode, extra_env)
+        driver = "container-subprocess"
+        argv = [program] + args
+        if BWRAP_CAPABLE:
+            driver = "container-bwrap-airgapped" if egress_mode == "airgapped" else "container-bwrap"
+            bwrap_cmd = [
+                "bwrap",
+                "--die-with-parent",
+                "--ro-bind", "/usr", "/usr",
+                "--ro-bind", "/bin", "/bin",
+                "--ro-bind", "/lib", "/lib",
+                "--ro-bind-try", "/lib64", "/lib64",
+                "--ro-bind-try", "/etc/resolv.conf", "/etc/resolv.conf",
+                "--ro-bind-try", "/etc/ssl", "/etc/ssl",
+                "--ro-bind-try", "/opt/agents", "/opt/agents",
+                "--proc", "/proc",
+                "--dev", "/dev",
+                "--tmpfs", "/tmp",
+                "--bind", cwd, cwd,
+                "--chdir", cwd,
+            ]
+            if egress_mode == "airgapped":
+                bwrap_cmd.append("--unshare-net")
+            argv = bwrap_cmd + ["--", program] + args
+
+        t0 = time.monotonic()
+        try:
+            proc = subprocess.run(
+                argv,
+                cwd=cwd,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=timeout_secs,
+            )
+            self.send_json(200, {
+                "exit_code": proc.returncode,
+                "stdout_tail": tail_utf8(proc.stdout),
+                "stderr_tail": tail_utf8(proc.stderr),
+                "timed_out": False,
+                "duration_ms": int((time.monotonic() - t0) * 1000),
+                "isolation_driver": driver,
+            })
+        except subprocess.TimeoutExpired as exc:
+            self.send_json(200, {
+                "exit_code": -1,
+                "stdout_tail": tail_utf8(exc.stdout or b""),
+                "stderr_tail": f"Execution timed out after {timeout_secs}s",
+                "timed_out": True,
+                "duration_ms": int((time.monotonic() - t0) * 1000),
+                "isolation_driver": driver,
+            })
+        except Exception as exc:
+            self.send_json(500, {"error": str(exc)})
+
+
+if __name__ == "__main__":
+    srv = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+    print(f"[hivedock-agents] sandbox daemon listening on 0.0.0.0:{PORT} (bwrap={BWRAP_CAPABLE})", flush=True)
+    srv.serve_forever()
+PY
+RUN chmod 0755 /usr/local/bin/sandbox-daemon.py
+
 RUN cat > /usr/local/bin/agents-entrypoint.sh <<'EOF'
 #!/bin/sh
 set -e
 
 mkdir -p /opt/agents
-if [ ! -f /opt/agents/.synced-v1 ]; then
+if [ ! -f /opt/agents/.synced-v2 ]; then
   cp -a /opt/agents-image/. /opt/agents/
-  touch /opt/agents/.synced-v1
-fi
-
-if [ -r /run/secrets/manifest_agent_key ]; then
-  MANIFEST_API_KEY="$(cat /run/secrets/manifest_agent_key | tr -d '\r\n')"
-  export MANIFEST_API_KEY
-  export OPENAI_API_KEY="$MANIFEST_API_KEY"
-  export ANTHROPIC_API_KEY="$MANIFEST_API_KEY"
-fi
-
-if [ -r /run/secrets/hf_token ]; then
-  HF_TOKEN="$(cat /run/secrets/hf_token | tr -d '\r\n')"
-  export HF_TOKEN
+  touch /opt/agents/.synced-v2
 fi
 
 echo "[hivedock-agents] ready: $(ls /opt/agents/bin 2>/dev/null | tr '\n' ' ')"
-trap 'exit 0' TERM INT
-while :; do sleep 3600 & wait $!; done
+exec python3 /usr/local/bin/sandbox-daemon.py
 EOF
 RUN chmod 0755 /usr/local/bin/agents-entrypoint.sh
 
 ENV PATH="/opt/agents/bin:/srv/workspace/home/bkg/.local/bin:/srv/workspace/home/bkg/.opencode/bin:/srv/workspace/home/bkg/.nvm/versions/node/v24.24.0/bin:/usr/local/bin:/usr/bin:/bin"
 
+EXPOSE 8090
 ENTRYPOINT ["/usr/local/bin/agents-entrypoint.sh"]
