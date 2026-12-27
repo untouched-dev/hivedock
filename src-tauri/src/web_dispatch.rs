@@ -1375,6 +1375,11 @@ pub async fn dispatch(app: &AppHandle, cmd: &str, args: Value) -> Result<Value, 
             let _notebook_id = web_runtime::decode_optional(&args, "notebook_id", "notebookId")?;
             unwrap_result_json(crate::knowledge_vault::knowledge_vault_health(_notebook_id))
         }
+        "knowledge_import_agent_files" => {
+            let _notebook_id = web_runtime::decode_optional(&args, "notebook_id", "notebookId")?;
+            let _repo_path = web_runtime::decode_required(&args, "repo_path", "repoPath")?;
+            unwrap_result_json(crate::knowledge_vault::knowledge_import_agent_files(app.clone(), _notebook_id, _repo_path))
+        }
         // ── Code Graph & Stale Memory Anchors (graphicle + hyperfide) ──
         "code_graph_index" => {
             let _repo_path = web_runtime::decode_required(&args, "repo_path", "repoPath")?;
@@ -1442,6 +1447,22 @@ pub async fn dispatch(app: &AppHandle, cmd: &str, args: Value) -> Result<Value, 
             let _id = web_runtime::decode_required(&args, "id", "id")?;
             let _payload = web_runtime::decode_optional(&args, "payload", "payload")?;
             unwrap_result_json(crate::hotplug::hotplug_invoke(app.clone(), _id, _payload).await)
+        }
+        // ── Dolt-style Vault Versioning ───────────────────────────────────
+        "vault_commit" => {
+            let _message = web_runtime::decode_required(&args, "message", "message")?;
+            let _author = web_runtime::decode_optional(&args, "author", "author")?;
+            unwrap_result_json(crate::dolt_versioning::vault_commit(app.clone(), _message, _author))
+        }
+        "vault_log" => {
+            let _branch = web_runtime::decode_optional(&args, "branch", "branch")?;
+            let _limit = web_runtime::decode_optional(&args, "limit", "limit")?;
+            unwrap_result_json(crate::dolt_versioning::vault_log(_branch, _limit))
+        }
+        "vault_diff" => {
+            let _from_hash = web_runtime::decode_required(&args, "from_hash", "fromHash")?;
+            let _to_hash = web_runtime::decode_required(&args, "to_hash", "toHash")?;
+            unwrap_result_json(crate::dolt_versioning::vault_diff(_from_hash, _to_hash))
         }
         _ => Err(format!("Unknown command: {cmd}")),
     }

@@ -6,6 +6,7 @@
 //! `hippo` / `aoci` / `skillhub` services.
 
 use crate::code_graph;
+use crate::dolt_versioning;
 use crate::fleet_specs;
 use crate::hotplug;
 use crate::knowledge_vault;
@@ -296,6 +297,41 @@ fn mcp_tools_list() -> Value {
                     },
                     "required": ["id"]
                 }
+            },
+            {
+                "name": "knowledge_import_agent_files",
+                "description": "Import CLAUDE.md, AGENTS.md, .cursorrules, and copilot-instructions.md from a repo into the Knowledge Vault.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "notebook_id": { "type": "string" },
+                        "repo_path": { "type": "string" }
+                    },
+                    "required": ["repo_path"]
+                }
+            },
+            {
+                "name": "vault_commit",
+                "description": "Create a Dolt-style immutable commit snapshot of the Knowledge Vault.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "message": { "type": "string" },
+                        "author": { "type": "string" }
+                    },
+                    "required": ["message"]
+                }
+            },
+            {
+                "name": "vault_log",
+                "description": "List Knowledge Vault commit history.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "branch": { "type": "string" },
+                        "limit": { "type": "integer", "default": 20 }
+                    }
+                }
             }
         ]
     })
@@ -373,6 +409,24 @@ pub async fn http_mcp_handler(
                     let payload = args.get("payload").and_then(|v| v.as_str()).map(String::from);
                     hotplug::hotplug_invoke(app, id, payload)
                         .await
+                        .and_then(|r| serde_json::to_string_pretty(&r).map_err(|e| e.to_string()))
+                }
+                "knowledge_import_agent_files" => {
+                    let nb = args.get("notebook_id").and_then(|v| v.as_str()).map(String::from);
+                    let repo = args.get("repo_path").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    knowledge_vault::knowledge_import_agent_files(app, nb, repo)
+                        .and_then(|r| serde_json::to_string_pretty(&r).map_err(|e| e.to_string()))
+                }
+                "vault_commit" => {
+                    let msg = args.get("message").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let author = args.get("author").and_then(|v| v.as_str()).map(String::from);
+                    dolt_versioning::vault_commit(app, msg, author)
+                        .and_then(|r| serde_json::to_string_pretty(&r).map_err(|e| e.to_string()))
+                }
+                "vault_log" => {
+                    let branch = args.get("branch").and_then(|v| v.as_str()).map(String::from);
+                    let limit = args.get("limit").and_then(|v| v.as_u64()).map(|n| n as usize);
+                    dolt_versioning::vault_log(branch, limit)
                         .and_then(|r| serde_json::to_string_pretty(&r).map_err(|e| e.to_string()))
                 }
                 other => Err(format!("Unknown tool '{other}'")),

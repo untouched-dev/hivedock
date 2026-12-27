@@ -8,6 +8,7 @@ mod backup;
 mod baidu_gateway;
 pub mod cloud_sync;
 pub mod code_graph;
+pub mod dolt_versioning;
 mod desktop_lifecycle;
 mod dsh_bridge;
 mod dsh_injection;

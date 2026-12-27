@@ -785,6 +785,53 @@ pub fn knowledge_vault_health(notebook_id: Option<String>) -> Result<VaultHealth
     })
 }
 
+/// Import existing agent instruction files (`CLAUDE.md`, `AGENTS.md`,
+/// `.cursorrules`, `.github/copilot-instructions.md`) from a repository into
+/// the Knowledge Vault's `shared` partition.
+pub fn knowledge_import_agent_files(
+    app: AppHandle,
+    notebook_id: Option<String>,
+    repo_path: String,
+) -> Result<Vec<String>, String> {
+    let root = Path::new(repo_path.trim());
+    if !root.is_dir() {
+        return Err(format!("Repository directory does not exist: {repo_path}"));
+    }
+    let candidates = [
+        ("CLAUDE.md", "imported/claude.md", "Claude Code Rules"),
+        ("AGENTS.md", "imported/agents.md", "Agent Instructions"),
+        (".cursorrules", "imported/cursorrules.md", "Cursor Rules"),
+        (".github/copilot-instructions.md", "imported/copilot.md", "Copilot Instructions"),
+    ];
+    let mut imported = Vec::new();
+    for (src_rel, dest_rel, title) in candidates {
+        let src = root.join(src_rel);
+        if src.is_file() {
+            if let Ok(content) = fs::read_to_string(&src) {
+                if !content.trim().is_empty() {
+                    let _ = knowledge_save_doc(
+                        app.clone(),
+                        SaveDocInput {
+                            notebook_id: notebook_id.clone(),
+                            partition: if notebook_id.is_some() { "shared".into() } else { "user".into() },
+                            rel_path: dest_rel.into(),
+                            title: title.into(),
+                            kind: "rule".into(),
+                            status: "active".into(),
+                            tags: vec!["imported".into(), "agent-rules".into()],
+                            read_if: Some(format!("working in {}", root.file_name().and_then(|n| n.to_str()).unwrap_or("repo"))),
+                            confidence: Some(0.9),
+                            body: content,
+                        },
+                    )?;
+                    imported.push(src_rel.to_string());
+                }
+            }
+        }
+    }
+    Ok(imported)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
