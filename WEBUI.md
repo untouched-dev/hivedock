@@ -57,3 +57,11 @@ Available on both the WebUI server (`:8080/api/skillcorpus/*`) and the Agent HTT
 - `POST /skillcorpus/match` — Body: `{ "task": "...", "top_k": 5, "green_only": true, "max_context_tokens": 4000 }`. Returns ranked matches and `context_markdown`.
 - `GET /skillcorpus/skills/:id` — Read full `SKILL.md` record.
 - `GET /api/skillcorpus/export?green_only=true` — Download active corpus as JSONL.
+
+## Integrated Native Modules
+
+All modules are implemented natively in Rust and React using HiveDock's exact design tokens (`fluent.css` — Fluent Light/Dark & Hive Beeswax/Obsidian themes):
+
+- **Knowledge Vault (`knowledge_vault.rs` + `KnowledgeVault.tsx`)** — Partitioned Markdown docs (`user` / `project` / `shared`), project notebooks, daily logs, `[[wikilink]]` vault health audit, and deterministic `read_if` agent preamble (`GET :9420/knowledge/preamble`).
+- **Code Graph & Citations (`code_graph.rs` + `CodeGraph.tsx`)** — Local multi-language symbol & import graph (Rust, TS/TSX, JS/JSX, Python, Go), source-cited memory anchors (`file:symbol:line`), human-in-the-loop review (`draft` → `approved` / `rejected`), and automatic stale memory detection when anchored code hashes change.
+- **Fleet & Spec Engine (`fleet_specs.rs` + `FleetSpecs.tsx`)** — Explicit task specs with scope, acceptance criteria, dependency blocker gating, independent verification command runner, git branch/drift snapshots, and crash-resumable SQLite run logs.

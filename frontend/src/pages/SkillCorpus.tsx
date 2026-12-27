@@ -441,7 +441,10 @@ export function SkillCorpus({ active = true }: { active?: boolean }) {
   return (
     <div className="flex flex-1 flex-col overflow-hidden bg-gray-50/40 dark:bg-gray-950/40">
       {/* Header */}
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-200 bg-white px-5 py-3.5 dark:border-gray-800 dark:bg-gray-900">
+      <header
+        className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-200 bg-white py-3.5 dark:border-gray-800 dark:bg-gray-900"
+        style={{ paddingInline: 'var(--app-page-gutter)' }}
+      >
         <div className="flex items-center gap-3">
           <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-violet-100 text-violet-700 dark:bg-violet-900/40 dark:text-violet-300">
             <Layers className="h-5 w-5" />
@@ -502,7 +505,10 @@ export function SkillCorpus({ active = true }: { active?: boolean }) {
       )}
 
       {/* KPI Strip */}
-      <div className="grid grid-cols-2 gap-3 px-5 pt-4 sm:grid-cols-5">
+      <div
+        className="grid grid-cols-2 gap-3 pt-4 sm:grid-cols-5"
+        style={{ paddingInline: 'var(--app-page-gutter)' }}
+      >
         {[
           { label: 'Active Skills', value: stats?.active ?? 0, icon: ShieldCheck, tint: 'text-emerald-600 dark:text-emerald-400' },
           { label: 'GREEN Licensed', value: stats?.green_licensed ?? 0, icon: Check, tint: 'text-teal-600 dark:text-teal-400' },
@@ -524,7 +530,10 @@ export function SkillCorpus({ active = true }: { active?: boolean }) {
       </div>
 
       {/* Tabs */}
-      <div className="flex items-center gap-1 border-b border-gray-200 px-5 pt-3 dark:border-gray-800">
+      <div
+        className="flex items-center gap-1 border-b border-gray-200 pt-3 dark:border-gray-800"
+        style={{ paddingInline: 'var(--app-page-gutter)' }}
+      >
         {([
           { id: 'match', label: 'Task Matcher', icon: Sparkles },
           { id: 'corpus', label: `Corpus (${totalSkills})`, icon: Database },
@@ -549,7 +558,10 @@ export function SkillCorpus({ active = true }: { active?: boolean }) {
       </div>
 
       {/* Content */}
-      <div className="flex-1 overflow-y-auto p-5">
+      <div
+        className="flex-1 overflow-y-auto py-5"
+        style={{ paddingInline: 'var(--app-page-gutter)' }}
+      >
         {tab === 'match' && (
           <div className="mx-auto max-w-5xl space-y-4">
             <div className="rounded-xl border border-gray-200 bg-white p-4 shadow-xs dark:border-gray-800 dark:bg-gray-900">

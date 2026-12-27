@@ -75,6 +75,9 @@ const zh = {
     skillsLocal: '本地技能',
     skillsPublished: '已发布',
     skillsCorpus: 'SkillCorpus',
+    knowledgeVault: '知识库文档',
+    codeGraph: '代码图谱',
+    fleetSpecs: '规格与验证',
   },
   cloudVaultStatus: {
     pillPrefix: '云端',

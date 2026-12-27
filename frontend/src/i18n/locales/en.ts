@@ -77,6 +77,9 @@ const en: TranslationSchema = {
     skillsLocal: 'Local Skills',
     skillsPublished: 'Published',
     skillsCorpus: 'SkillCorpus',
+    knowledgeVault: 'Knowledge Vault',
+    codeGraph: 'Code Graph',
+    fleetSpecs: 'Fleet & Specs',
   },
   cloudVaultStatus: {
     pillPrefix: 'Cloud',

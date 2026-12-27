@@ -6,6 +6,7 @@ import { LanguageSwitcher } from './components/LanguageSwitcher'
 import { MemoryCenter } from './pages/MemoryCenter'
 import {
   PortManager, NetworkManager, EnvManager, Settings, SkillLibrary, PublishedSkills, SkillCorpus,
+  KnowledgeVault, CodeGraph, FleetSpecs,
   McpLibrary, UsageAnalytics, PendingMemories, OrganizedConversations,
   MemoryInjection, MemoryCapture, MemoryBrainGraph, MemoryDreaming, MemoryAnnualLetter, HivePlaza, PageLoadBoundary,
   useLikelyPagePreload,
@@ -21,7 +22,7 @@ import { CloudVaultStatusPill } from './components/CloudVaultStatusPill'
 import { usePageMotion } from './hooks/usePageMotion'
 import { setLanguage } from './i18n'
 import { useResizable } from './hooks/useResizable'
-import { Settings2, Brain, BookOpenText, Plug, Wrench, ChevronRight, BarChart3, Hexagon, Search, PanelLeftClose, PanelLeftOpen, Home } from 'lucide-react'
+import { Settings2, Brain, BookOpenText, Plug, Wrench, ChevronRight, BarChart3, Hexagon, Search, PanelLeftClose, PanelLeftOpen, Home, Workflow } from 'lucide-react'
 import logoUrl from './assets/logo.png'
 import { CloseBehaviorDialog } from './features/desktop/CloseBehaviorDialog'
 import { AnnualLetterInviteModal } from './features/annual-letter/AnnualLetterInviteModal'
@@ -34,15 +35,15 @@ import type { AnnualLetterFinished, AnnualLetterProgress } from './types/annualL
 import { afterNextPaint, recordStartupPhase } from './lib/startupPerformance'
 import { migrateUsagePricingOnStartup } from './lib/usagePricing'
 
-type NavPage = 'ports' | 'network' | 'env-vars' | 'settings' | 'settings-general' | 'settings-llm' | 'settings-memory' | 'settings-cloud' | 'memory' | 'memory-graph' | 'skills' | 'published-skills' | 'skill-corpus' | 'mcp-library' | 'mcp-tools' | 'mcp-calls' | 'mcp-errors' | 'plaza' | 'usage' | 'pending-memories' | 'organized-conversations' | 'memory-dreaming' | 'memory-letter' | 'memory-capture' | 'memory-injection'
+type NavPage = 'ports' | 'network' | 'env-vars' | 'settings' | 'settings-general' | 'settings-llm' | 'settings-memory' | 'settings-cloud' | 'memory' | 'memory-graph' | 'knowledge-vault' | 'code-graph' | 'skills' | 'published-skills' | 'skill-corpus' | 'fleet-specs' | 'mcp-library' | 'mcp-tools' | 'mcp-calls' | 'mcp-errors' | 'plaza' | 'usage' | 'pending-memories' | 'organized-conversations' | 'memory-dreaming' | 'memory-letter' | 'memory-capture' | 'memory-injection'
 
-const MEMORY_PAGES = ['memory', 'memory-graph', 'memory-capture', 'memory-injection', 'pending-memories', 'organized-conversations', 'memory-dreaming', 'memory-letter'] as const
+const MEMORY_PAGES = ['memory', 'memory-graph', 'knowledge-vault', 'code-graph', 'memory-capture', 'memory-injection', 'pending-memories', 'organized-conversations', 'memory-dreaming', 'memory-letter'] as const
 // Skill 库两页同样「访问过即保持挂载」：重进保留筛选/勾选状态，也免去整树重挂载。
 const SKILL_PAGES = ['skills', 'published-skills', 'skill-corpus'] as const
 const MCP_PAGES = ['mcp-library', 'mcp-tools', 'mcp-calls', 'mcp-errors'] as const
 const TOOL_PAGES = ['ports', 'network', 'env-vars'] as const
 const SETTINGS_PAGES = ['settings-general', 'settings-llm', 'settings-memory', 'settings-cloud'] as const
-const KEPT_PAGES: readonly string[] = [...MEMORY_PAGES, ...SKILL_PAGES, 'usage']
+const KEPT_PAGES: readonly string[] = [...MEMORY_PAGES, ...SKILL_PAGES, 'fleet-specs', 'usage']
 let frontendReadyReported = false
 
 export default function App() {
@@ -198,6 +199,9 @@ export default function App() {
   const openSkills = useCallback(() => setPage('skills'), [])
   const openPublishedSkills = useCallback(() => setPage('published-skills'), [])
   const openSkillCorpus = useCallback(() => setPage('skill-corpus'), [])
+  const openKnowledgeVault = useCallback(() => setPage('knowledge-vault'), [])
+  const openCodeGraph = useCallback(() => setPage('code-graph'), [])
+  const openFleetSpecs = useCallback(() => setPage('fleet-specs'), [])
   const openSettingsGeneral = useCallback(() => setPage('settings-general'), [])
   const openSettingsLlm = useCallback(() => setPage('settings-llm'), [])
   const openSettingsMemory = useCallback(() => setPage('settings-memory'), [])
@@ -232,7 +236,7 @@ export default function App() {
     invoke<{ page?: string; lang?: string }>('get_startup_options').then(options => {
       if (cancelled) return
       if (options.lang === 'zh' || options.lang === 'en') setLanguage(options.lang)
-      const pages: readonly string[] = [...MEMORY_PAGES, ...SKILL_PAGES, ...MCP_PAGES, ...TOOL_PAGES, ...SETTINGS_PAGES, 'plaza', 'usage', 'settings']
+      const pages: readonly string[] = [...MEMORY_PAGES, ...SKILL_PAGES, ...MCP_PAGES, ...TOOL_PAGES, ...SETTINGS_PAGES, 'fleet-specs', 'plaza', 'usage', 'settings']
       if (options.page && pages.includes(options.page)) setPage(options.page as NavPage)
     }).catch(() => {})
     return () => { cancelled = true }
@@ -242,8 +246,9 @@ export default function App() {
   useEffect(() => { if (page === 'settings') setPage('settings-general') }, [page])
 
   const navigationFamilies: Array<{ group: string; icon: ReactNode; pages: Array<[NavPage, string]> }> = [
-    { group: t('nav.memory'), icon: <Brain size={17} />, pages: [['memory', 'nav.memoryOverview'], ['memory-graph', 'nav.memoryGraph'], ['memory-capture', 'nav.memoryCapture'], ['memory-injection', 'nav.memoryInjection'], ['pending-memories', 'nav.memoryPending'], ['organized-conversations', 'nav.memoryOrganized'], ['memory-dreaming', 'nav.memoryDreaming'], ['memory-letter', 'nav.memoryLetter']] },
+    { group: t('nav.memory'), icon: <Brain size={17} />, pages: [['memory', 'nav.memoryOverview'], ['memory-graph', 'nav.memoryGraph'], ['knowledge-vault', 'nav.knowledgeVault'], ['code-graph', 'nav.codeGraph'], ['memory-capture', 'nav.memoryCapture'], ['memory-injection', 'nav.memoryInjection'], ['pending-memories', 'nav.memoryPending'], ['organized-conversations', 'nav.memoryOrganized'], ['memory-dreaming', 'nav.memoryDreaming'], ['memory-letter', 'nav.memoryLetter']] },
     { group: t('nav.skills'), icon: <BookOpenText size={17} />, pages: [['skills', 'nav.skillsLocal'], ['published-skills', 'nav.skillsPublished'], ['skill-corpus', 'nav.skillsCorpus']] },
+    { group: t('nav.fleetSpecs'), icon: <Workflow size={17} />, pages: [['fleet-specs', 'nav.fleetSpecs']] },
     { group: t('nav.mcpLibrary'), icon: <Plug size={17} />, pages: [['mcp-library', 'nav.mcpServices'], ['mcp-tools', 'nav.mcpTools'], ['mcp-calls', 'nav.mcpCalls'], ['mcp-errors', 'nav.mcpErrors']] },
     { group: t('nav.plaza'), icon: <Hexagon size={17} />, pages: [['plaza', 'nav.plaza']] },
     { group: t('nav.usage'), icon: <BarChart3 size={17} />, pages: [['usage', 'nav.usage']] },
@@ -288,6 +293,8 @@ export default function App() {
             {([
               { id: 'memory' as NavPage, label: t('nav.memoryOverview'), onClick: openMemory },
               { id: 'memory-graph' as NavPage, label: t('nav.memoryGraph'), onClick: openMemoryGraph },
+              { id: 'knowledge-vault' as NavPage, label: t('nav.knowledgeVault'), onClick: openKnowledgeVault },
+              { id: 'code-graph' as NavPage, label: t('nav.codeGraph'), onClick: openCodeGraph },
               { id: 'memory-capture' as NavPage, label: t('nav.memoryCapture'), onClick: openMemoryCapture },
               { id: 'memory-injection' as NavPage, label: t('nav.memoryInjection'), onClick: openMemoryInjection },
               { id: 'pending-memories' as NavPage, label: t('nav.memoryPending'), onClick: openPendingMemories },
@@ -341,6 +348,13 @@ export default function App() {
               { id: 'mcp-errors' as NavPage, label: t('nav.mcpErrors') },
             ]).map(sub => <SidebarNavItem key={sub.id} label={sub.label} active={page === sub.id} onClick={() => setPage(sub.id)} indent />)}
           </SidebarNavGroup>
+
+          <SidebarNavItem
+            icon={<Workflow className="h-4 w-4" />}
+            label={t('nav.fleetSpecs')}
+            active={page === 'fleet-specs'}
+            onClick={openFleetSpecs}
+          />
 
           <SidebarNavItem
             icon={<Hexagon className="h-4 w-4" />}
@@ -421,6 +435,27 @@ export default function App() {
           <div className={`flex flex-1 flex-col overflow-hidden ${page === 'memory-graph' ? '' : 'hidden'}`}>
             <PageLoadBoundary>
               <MemoryBrainGraph onBack={openMemory} active={page === 'memory-graph' && documentVisible} />
+            </PageLoadBoundary>
+          </div>
+        )}
+        {keptNow.has('knowledge-vault') && (
+          <div className={`flex flex-1 flex-col overflow-hidden ${page === 'knowledge-vault' ? '' : 'hidden'}`}>
+            <PageLoadBoundary>
+              <KnowledgeVault active={page === 'knowledge-vault' && documentVisible} />
+            </PageLoadBoundary>
+          </div>
+        )}
+        {keptNow.has('code-graph') && (
+          <div className={`flex flex-1 flex-col overflow-hidden ${page === 'code-graph' ? '' : 'hidden'}`}>
+            <PageLoadBoundary>
+              <CodeGraph active={page === 'code-graph' && documentVisible} />
+            </PageLoadBoundary>
+          </div>
+        )}
+        {keptNow.has('fleet-specs') && (
+          <div className={`flex flex-1 flex-col overflow-hidden ${page === 'fleet-specs' ? '' : 'hidden'}`}>
+            <PageLoadBoundary>
+              <FleetSpecs active={page === 'fleet-specs' && documentVisible} />
             </PageLoadBoundary>
           </div>
         )}
