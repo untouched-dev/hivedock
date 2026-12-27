@@ -1419,6 +1419,30 @@ pub async fn dispatch(app: &AppHandle, cmd: &str, args: Value) -> Result<Value, 
             let _spec_id = web_runtime::decode_required(&args, "spec_id", "specId")?;
             unwrap_result_json(crate::fleet_specs::fleet_spec_verify(app.clone(), _spec_id).await)
         }
+        "code_graph_export_fras" => {
+            let _repo_path = web_runtime::decode_required(&args, "repo_path", "repoPath")?;
+            unwrap_result_json(crate::code_graph::code_graph_export_fras(_repo_path))
+        }
+        // ── Hot-Load Plugin System ────────────────────────────────────────
+        "hotplug_list" => {
+            unwrap_result_json(crate::hotplug::hotplug_list())
+        }
+        "hotplug_reload_all" => {
+            unwrap_result_json(crate::hotplug::hotplug_reload_all(app.clone()))
+        }
+        "hotplug_upsert" => {
+            let _manifest = web_runtime::decode_required(&args, "manifest", "manifest")?;
+            unwrap_result_json(crate::hotplug::hotplug_upsert(app.clone(), _manifest))
+        }
+        "hotplug_delete" => {
+            let _id = web_runtime::decode_required(&args, "id", "id")?;
+            unwrap_result_json(crate::hotplug::hotplug_delete(app.clone(), _id))
+        }
+        "hotplug_invoke" => {
+            let _id = web_runtime::decode_required(&args, "id", "id")?;
+            let _payload = web_runtime::decode_optional(&args, "payload", "payload")?;
+            unwrap_result_json(crate::hotplug::hotplug_invoke(app.clone(), _id, _payload).await)
+        }
         _ => Err(format!("Unknown command: {cmd}")),
     }
 }

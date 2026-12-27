@@ -555,6 +555,73 @@ pub fn code_graph_draft_memory(app: AppHandle, input: DraftCodeMemoryInput) -> R
     Ok(mem)
 }
 
+/// Generate an AOCI-CODE style FRAS (File, Relationships, API, Security/Stability)
+/// whole-system context map and persist it to `<repo>/.aoci/fras.txt`.
+pub fn code_graph_export_fras(repo_path: String) -> Result<String, String> {
+    let _g = graph_guard().lock().map_err(|_| "code graph lock poisoned".to_string())?;
+    let conn = open_db()?;
+    let canon = fs::canonicalize(&repo_path)
+        .unwrap_or_else(|_| PathBuf::from(&repo_path))
+        .to_string_lossy()
+        .to_string();
+
+    let mut fstmt = conn
+        .prepare("SELECT DISTINCT file_path FROM cg_nodes WHERE repo_path = ?1 ORDER BY file_path")
+        .map_err(|e| e.to_string())?;
+    let files: Vec<String> = fstmt
+        .query_map(params![&canon], |r| r.get(0))
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+
+    let mut out = vec![
+        format!("# AOCI FRAS Whole-System Context Map"),
+        format!("# Repository: {canon}"),
+        format!("# Generated: {}", Utc::now().to_rfc3339()),
+        String::new(),
+    ];
+
+    for file in &files {
+        let mut sstmt = conn
+            .prepare("SELECT symbol, kind, line FROM cg_nodes WHERE repo_path = ?1 AND file_path = ?2 AND kind != 'file' ORDER BY line")
+            .map_err(|e| e.to_string())?;
+        let syms: Vec<String> = sstmt
+            .query_map(params![&canon, file], |r| {
+                Ok(format!("{} {}:L{}", r.get::<_, String>(1)?, r.get::<_, String>(0)?, r.get::<_, i64>(2)?))
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+
+        let mut estmt = conn
+            .prepare("SELECT DISTINCT to_name FROM cg_edges WHERE repo_path = ?1 AND from_id = ?2 AND edge_kind = 'import' LIMIT 16")
+            .map_err(|e| e.to_string())?;
+        let fid = format!("file:{file}");
+        let imps: Vec<String> = estmt
+            .query_map(params![&canon, &fid], |r| r.get(0))
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+
+        out.push(format!("F: {file}"));
+        if !imps.is_empty() {
+            out.push(format!("R: imports [{}]", imps.join(", ")));
+        }
+        if !syms.is_empty() {
+            out.push(format!("A: {}", syms.join(" | ")));
+        }
+        out.push("S: local-indexed".to_string());
+        out.push(String::new());
+    }
+
+    let fras = out.join("\n");
+    let aoci_dir = PathBuf::from(&canon).join(".aoci");
+    if fs::create_dir_all(&aoci_dir).is_ok() {
+        let _ = fs::write(aoci_dir.join("fras.txt"), &fras);
+    }
+    Ok(fras)
+}
+
 pub fn code_graph_review_memory(app: AppHandle, id: String, action: String) -> Result<CodeMemory, String> {
     let mem = {
         let _g = graph_guard().lock().map_err(|_| "code graph lock poisoned".to_string())?;
@@ -594,6 +661,7 @@ pub fn code_graph_review_memory(app: AppHandle, id: String, action: String) -> R
     let _ = app.emit(UPDATED_EVENT, ());
     Ok(mem)
 }
+
 
 #[cfg(test)]
 mod tests {

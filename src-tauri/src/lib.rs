@@ -17,6 +17,8 @@ mod dsh_transcript;
 mod env_manager;
 mod equipment_profiles;
 pub mod fleet_specs;
+pub mod hotplug;
+pub mod hub_mcp;
 mod hive_plaza;
 mod hive_plaza_cards;
 mod hive_plaza_documents;

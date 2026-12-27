@@ -15,6 +15,7 @@
 //! - `/*`                            — static files from `frontend/dist` (SPA fallback)
 
 use crate::auth::{self, AuthManager, LoginRequest, SendKeyRequest, SESSION_COOKIE_NAME};
+use crate::hub_mcp;
 use crate::skillcorpus;
 use crate::web_dispatch;
 use crate::web_runtime::{AppHandle, ServerEvent};
@@ -507,7 +508,8 @@ async fn require_auth(
     next: Next,
 ) -> Response {
     let path = req.uri().path();
-    if !path.starts_with("/api/")
+    let is_protected = path.starts_with("/api/") || path == "/mcp" || path.starts_with("/mcp/");
+    if !is_protected
         || path == "/api/health"
         || path.starts_with("/api/auth/")
     {
@@ -560,6 +562,10 @@ pub async fn start_web_server(
         .route("/api/skillcorpus/search", get(sc_search))
         .route("/api/skillcorpus/match", post(sc_match))
         .route("/api/skillcorpus/export", get(sc_export))
+        .route("/api/hub/health", get(hub_mcp::http_hub_health))
+        .route("/api/hub/context", post(hub_mcp::http_hub_context))
+        .route("/api/hub/code/fras", post(hub_mcp::http_hub_fras).with_state(app.clone()))
+        .route("/mcp", post(hub_mcp::http_mcp_handler).with_state(app.clone()))
         .layer(middleware::from_fn_with_state(state.clone(), require_auth))
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
         .layer(cors)
