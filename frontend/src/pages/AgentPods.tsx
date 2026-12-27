@@ -88,31 +88,19 @@ export function AgentPods({ active = true }: { active?: boolean }) {
   }
 
   return (
-    <div className="flex flex-1 flex-col overflow-hidden">
-      <header
-        className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-200 bg-white py-3.5 dark:border-gray-800 dark:bg-gray-900"
-        style={{ paddingInline: 'var(--app-page-gutter)' }}
-      >
-        <div className="flex items-center gap-3">
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-violet-100 text-violet-700 dark:bg-violet-900/40 dark:text-violet-300">
-            <MessageSquare className="h-5 w-5" />
-          </div>
-          <div>
-            <h1 className="text-base font-semibold text-gray-900 dark:text-gray-100">
-              {t('nav.agentPods')}
-            </h1>
-            <p className="text-xs text-gray-500 dark:text-gray-400">
-              Multiplayer Pods (@mentions &amp; Claims) · Live Question Board · Action Approvals
-            </p>
-          </div>
+    <div className="flex h-full flex-col bg-[var(--app-canvas)]">
+      <header className="fluent-page-header flex flex-wrap items-center justify-between border-b border-[var(--app-stroke)] bg-[var(--app-surface)] px-[var(--app-page-gutter)] py-4">
+        <div className="min-w-0">
+          <h1 className="font-semibold text-[var(--app-text)]">{t('hubPages.agentPods.title')}</h1>
+          <p className="mt-0.5 text-xs text-[var(--app-secondary)]">{t('hubPages.agentPods.subtitle')}</p>
         </div>
-        <div className="flex gap-1.5">
+        <div className="flex flex-wrap gap-1.5">
           {pods.map((p) => (
             <button
               key={p.id}
               type="button"
               onClick={() => setPodId(p.id)}
-              className={`rounded-lg px-2.5 py-1 text-xs ${podId === p.id ? 'bg-violet-600 text-white' : 'border border-gray-300 dark:border-gray-700'}`}
+              className={`rounded-lg px-2.5 py-1.5 text-xs font-medium ${podId === p.id ? 'bg-blue-600 text-white' : 'border border-[var(--app-stroke)] bg-[var(--app-surface)] text-[var(--app-secondary)] hover:bg-[var(--app-hover)]'}`}
             >
               #{p.name}
             </button>
@@ -120,17 +108,17 @@ export function AgentPods({ active = true }: { active?: boolean }) {
         </div>
       </header>
 
-      <div className="flex items-center gap-1 border-b border-gray-200 pt-2 dark:border-gray-800" style={{ paddingInline: 'var(--app-page-gutter)' }}>
+      <div className="flex items-center gap-1 border-b border-[var(--app-stroke)] bg-[var(--app-surface)] px-[var(--app-page-gutter)]">
         {([
-          { id: 'pods', label: `Pod Stream (${messages.length})`, icon: MessageSquare },
-          { id: 'questions', label: `Question Board (${questions.length})`, icon: HelpCircle },
-          { id: 'approvals', label: `Approvals (${approvals.filter((a) => a.status === 'pending').length})`, icon: ShieldCheck },
+          { id: 'pods', label: t('hubPages.agentPods.tabPods', { count: messages.length }), icon: MessageSquare },
+          { id: 'questions', label: t('hubPages.agentPods.tabQuestions', { count: questions.length }), icon: HelpCircle },
+          { id: 'approvals', label: t('hubPages.agentPods.tabApprovals', { count: approvals.filter((a) => a.status === 'pending').length }), icon: ShieldCheck },
         ] as const).map((item) => (
           <button
             key={item.id}
             type="button"
             onClick={() => setTab(item.id)}
-            className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-medium ${tab === item.id ? 'border-violet-600 text-violet-700 dark:border-violet-400 dark:text-violet-300' : 'border-transparent text-gray-500'}`}
+            className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-medium transition-colors ${tab === item.id ? 'border-[var(--app-accent)] text-[var(--app-accent)]' : 'border-transparent text-[var(--app-secondary)] hover:text-[var(--app-text)]'}`}
           >
             <item.icon className="h-3.5 w-3.5" />
             {item.label}
@@ -138,37 +126,37 @@ export function AgentPods({ active = true }: { active?: boolean }) {
         ))}
       </div>
 
-      <div className="flex flex-1 flex-col overflow-hidden py-4" style={{ paddingInline: 'var(--app-page-gutter)' }}>
+      <div className="flex flex-1 flex-col overflow-hidden px-[var(--app-page-gutter)] py-5">
         {tab === 'pods' && (
-          <div className="flex flex-1 flex-col overflow-hidden rounded-xl border border-gray-200 bg-white dark:border-gray-800 dark:bg-gray-900">
+          <div className="flex flex-1 flex-col overflow-hidden rounded-xl border border-[var(--app-stroke)] bg-[var(--app-surface)]">
             <div className="flex-1 space-y-2.5 overflow-y-auto p-4">
               {messages.map((m) => (
-                <div key={m.id} className="rounded-lg border border-gray-200 p-3 text-xs dark:border-gray-800">
+                <div key={m.id} className="rounded-lg border border-[var(--app-stroke)] bg-[var(--app-layer)] p-3 text-xs">
                   <div className="flex items-center justify-between">
-                    <span className="font-semibold text-gray-900 dark:text-gray-100">{m.author}</span>
-                    {m.claimed_by && <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] text-amber-800">claimed: {m.claimed_by}</span>}
+                    <span className="font-semibold text-[var(--app-text)]">{m.author}</span>
+                    {m.claimed_by && <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-800 dark:text-amber-300">{t('hubPages.agentPods.claimed', { agent: m.claimed_by })}</span>}
                   </div>
-                  <p className="mt-1 whitespace-pre-wrap text-gray-700 dark:text-gray-300">{m.body}</p>
+                  <p className="mt-1 whitespace-pre-wrap text-[var(--app-text)]">{m.body}</p>
                   {m.mentions.length > 0 && (
                     <div className="mt-1.5 flex gap-1">
                       {m.mentions.map((mt) => (
-                        <span key={mt} className="rounded bg-violet-100 px-1.5 py-0.5 font-mono text-[10px] text-violet-700 dark:bg-violet-900/40 dark:text-violet-300">{mt}</span>
+                        <span key={mt} className="rounded bg-[var(--app-accent-soft)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--app-accent)]">{mt}</span>
                       ))}
                     </div>
                   )}
                 </div>
               ))}
             </div>
-            <div className="flex gap-2 border-t border-gray-200 p-3 dark:border-gray-800">
+            <div className="flex gap-2 border-t border-[var(--app-stroke)] p-3">
               <input
                 value={draft}
                 onChange={(e) => setDraft(e.target.value)}
                 onKeyDown={(e) => { if (e.key === 'Enter') void send() }}
-                placeholder="Write a message or @claude / @codex mention..."
-                className="flex-1 rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs dark:border-gray-700 dark:bg-gray-950"
+                placeholder={t('hubPages.agentPods.msgPlaceholder')}
+                className="flex-1 rounded-md border border-[var(--app-control-stroke)] bg-[var(--app-surface)] px-3 py-1.5 text-xs text-[var(--app-text)]"
               />
-              <button type="button" onClick={() => void send()} className="inline-flex items-center gap-1 rounded-lg bg-violet-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-violet-500">
-                <Send className="h-3.5 w-3.5" /> Send
+              <button type="button" onClick={() => void send()} className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700">
+                <Send className="h-3.5 w-3.5" /> {t('hubPages.agentPods.send')}
               </button>
             </div>
           </div>
@@ -180,18 +168,18 @@ export function AgentPods({ active = true }: { active?: boolean }) {
               <input
                 value={newQuestion}
                 onChange={(e) => setNewQuestion(e.target.value)}
-                placeholder="Post an open question for human or agent resolution..."
-                className="flex-1 rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs dark:border-gray-700 dark:bg-gray-950"
+                placeholder={t('hubPages.agentPods.questionPlaceholder')}
+                className="flex-1 rounded-md border border-[var(--app-control-stroke)] bg-[var(--app-surface)] px-3 py-1.5 text-xs text-[var(--app-text)]"
               />
-              <button type="button" onClick={() => void postQuestion()} className="rounded-lg bg-violet-600 px-3 py-1.5 text-xs font-medium text-white">Post</button>
+              <button type="button" onClick={() => void postQuestion()} className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700">{t('hubPages.agentPods.post')}</button>
             </div>
             {questions.map((q) => (
-              <div key={q.id} className="rounded-xl border border-gray-200 bg-white p-3.5 text-xs dark:border-gray-800 dark:bg-gray-900">
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold text-gray-900 dark:text-gray-100">{q.question}</span>
-                  <span className="rounded bg-gray-100 px-1.5 py-0.5 text-[10px] uppercase dark:bg-gray-800">{q.status}</span>
+              <div key={q.id} className="rounded-xl border border-[var(--app-stroke)] bg-[var(--app-surface)] p-3.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-[var(--app-text)]">{q.question}</span>
+                  <span className="rounded bg-[var(--app-selected)] px-1.5 py-0.5 text-[10px] uppercase text-[var(--app-secondary)]">{q.status}</span>
                 </div>
-                {q.answer && <p className="mt-1.5 text-emerald-700 dark:text-emerald-300">Answer: {q.answer}</p>}
+                {q.answer && <p className="mt-1.5 text-emerald-700 dark:text-emerald-300">{t('hubPages.agentPods.answerPrefix', { answer: q.answer })}</p>}
               </div>
             ))}
           </div>
@@ -200,19 +188,19 @@ export function AgentPods({ active = true }: { active?: boolean }) {
         {tab === 'approvals' && (
           <div className="space-y-2.5 overflow-y-auto">
             {approvals.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-gray-300 p-8 text-center text-xs text-gray-500 dark:border-gray-700">
-                No pending action approvals.
+              <div className="rounded-xl border border-dashed border-[var(--app-control-stroke)] bg-[var(--app-surface)] p-8 text-center text-xs text-[var(--app-secondary)]">
+                {t('hubPages.agentPods.noApprovals')}
               </div>
             ) : approvals.map((a) => (
-              <div key={a.id} className="flex items-center justify-between rounded-xl border border-gray-200 bg-white p-3.5 text-xs dark:border-gray-800 dark:bg-gray-900">
+              <div key={a.id} className="flex items-center justify-between rounded-xl border border-[var(--app-stroke)] bg-[var(--app-surface)] p-3.5 text-xs">
                 <div>
-                  <span className="font-semibold text-gray-900 dark:text-gray-100">{a.action}</span>
-                  <p className="text-gray-500">{a.requested_by} · risk: {a.risk} · {a.payload_summary}</p>
+                  <span className="font-semibold text-[var(--app-text)]">{a.action}</span>
+                  <p className="text-[var(--app-secondary)]">{a.requested_by} · {t('hubPages.agentPods.riskLabel', { risk: a.risk })} · {a.payload_summary}</p>
                 </div>
                 {a.status === 'pending' && (
                   <div className="flex gap-1.5">
-                    <button type="button" onClick={() => void invoke('ws_approval_resolve', { id: a.id, approve: true })} className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2 py-1 text-white"><Check className="h-3 w-3" /> Approve</button>
-                    <button type="button" onClick={() => void invoke('ws_approval_resolve', { id: a.id, approve: false })} className="inline-flex items-center gap-1 rounded border border-gray-300 px-2 py-1"><X className="h-3 w-3" /> Reject</button>
+                    <button type="button" onClick={() => void invoke('ws_approval_resolve', { id: a.id, approve: true })} className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-white hover:bg-emerald-700"><Check className="h-3 w-3" /> {t('hubPages.agentPods.approve')}</button>
+                    <button type="button" onClick={() => void invoke('ws_approval_resolve', { id: a.id, approve: false })} className="inline-flex items-center gap-1 rounded-lg border border-[var(--app-stroke)] bg-[var(--app-surface)] px-2.5 py-1 text-[var(--app-text)] hover:bg-[var(--app-hover)]"><X className="h-3 w-3" /> {t('hubPages.agentPods.reject')}</button>
                   </div>
                 )}
               </div>

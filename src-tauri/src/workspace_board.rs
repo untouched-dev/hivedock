@@ -292,7 +292,7 @@ fn open_db_at(path: &Path) -> Result<Connection, String> {
             params![id, name, desc, prompt, agent, sb],
         ).map_err(|e| e.to_string())?;
     }
-    Ok(())
+    Ok(conn)
 }
 
 fn record_event(conn: &Connection, kind: &str, entity_id: &str, payload: serde_json::Value) {

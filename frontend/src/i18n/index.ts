@@ -2,6 +2,7 @@ import i18n from 'i18next'
 import { initReactI18next } from 'react-i18next'
 import zh from './locales/zh'
 import en from './locales/en'
+import de from './locales/de'
 import {
   DEFAULT_LOCALE,
   LOCALES,
@@ -76,6 +77,8 @@ for (const code of LOCALES) {
     resources[code] = { translation: zh as unknown as Record<string, unknown> }
   } else if (code === 'en') {
     resources[code] = { translation: en as unknown as Record<string, unknown> }
+  } else if (code === 'de') {
+    resources[code] = { translation: de as unknown as Record<string, unknown> }
   } else {
     const overlay = LOCALE_OVERLAYS[code]
     resources[code] = {

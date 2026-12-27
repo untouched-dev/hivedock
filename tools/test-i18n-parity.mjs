@@ -2,6 +2,13 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import zh from '../frontend/src/i18n/locales/zh.ts'
 import en from '../frontend/src/i18n/locales/en.ts'
+import de from '../frontend/src/i18n/locales/de.ts'
+
+const LOCALES = [
+  ['zh', zh],
+  ['en', en],
+  ['de', de],
+]
 
 function flatten(obj, prefix = '', out = {}) {
   for (const [key, value] of Object.entries(obj)) {
@@ -21,49 +28,57 @@ function placeholders(value) {
   )
 }
 
-test('zh and en locales define the exact same top-level sections', () => {
-  const zhSections = Object.keys(zh).sort()
-  const enSections = Object.keys(en).sort()
-  assert.deepEqual(enSections, zhSections)
+test('zh, en, and de locales define the exact same top-level sections', () => {
+  const baseSections = Object.keys(zh).sort()
+  for (const [name, locale] of LOCALES.slice(1)) {
+    assert.deepEqual(
+      Object.keys(locale).sort(),
+      baseSections,
+      `Top-level sections mismatch in ${name}.ts`,
+    )
+  }
 })
 
-test('zh and en locales have identical flattened leaf keys', () => {
+test('zh, en, and de locales have identical flattened leaf keys', () => {
   const zhFlat = flatten(zh)
-  const enFlat = flatten(en)
-  const missingInEn = Object.keys(zhFlat).filter((key) => !(key in enFlat))
-  const missingInZh = Object.keys(enFlat).filter((key) => !(key in zhFlat))
-  assert.deepEqual(missingInEn, [], `Keys missing in en.ts: ${missingInEn.join(', ')}`)
-  assert.deepEqual(missingInZh, [], `Keys missing in zh.ts: ${missingInZh.join(', ')}`)
+  for (const [name, locale] of LOCALES.slice(1)) {
+    const flat = flatten(locale)
+    const missingInTarget = Object.keys(zhFlat).filter((key) => !(key in flat))
+    const missingInZh = Object.keys(flat).filter((key) => !(key in zhFlat))
+    assert.deepEqual(missingInTarget, [], `Keys missing in ${name}.ts: ${missingInTarget.join(', ')}`)
+    assert.deepEqual(missingInZh, [], `Extra keys in ${name}.ts missing from zh.ts: ${missingInZh.join(', ')}`)
+  }
 })
 
 test('all leaf locale values are non-empty strings with matching types', () => {
   const zhFlat = flatten(zh)
-  const enFlat = flatten(en)
   const invalid = []
-  for (const key of Object.keys(zhFlat)) {
-    if (typeof zhFlat[key] !== 'string' || zhFlat[key].trim().length === 0) {
-      invalid.push(`zh:${key}`)
-    }
-    if (typeof enFlat[key] !== 'string' || enFlat[key].trim().length === 0) {
-      invalid.push(`en:${key}`)
-    }
-    if (typeof zhFlat[key] !== typeof enFlat[key]) {
-      invalid.push(`type:${key}`)
+  for (const [name, locale] of LOCALES) {
+    const flat = flatten(locale)
+    for (const key of Object.keys(zhFlat)) {
+      if (typeof flat[key] !== 'string' || flat[key].trim().length === 0) {
+        invalid.push(`${name}:${key}`)
+      }
+      if (typeof zhFlat[key] !== typeof flat[key]) {
+        invalid.push(`type:${name}:${key}`)
+      }
     }
   }
   assert.deepEqual(invalid, [], `Invalid locale entries: ${invalid.join(', ')}`)
 })
 
-test('zh and en locales use the same unique interpolation placeholders per key', () => {
+test('zh, en, and de locales use the same unique interpolation placeholders per key', () => {
   const zhFlat = flatten(zh)
-  const enFlat = flatten(en)
   const mismatches = []
-  for (const key of Object.keys(zhFlat)) {
-    if (!(key in enFlat)) continue
-    const zhVars = [...placeholders(zhFlat[key])].sort()
-    const enVars = [...placeholders(enFlat[key])].sort()
-    if (zhVars.join(',') !== enVars.join(',')) {
-      mismatches.push({ key, zh: zhVars, en: enVars })
+  for (const [name, locale] of LOCALES.slice(1)) {
+    const flat = flatten(locale)
+    for (const key of Object.keys(zhFlat)) {
+      if (!(key in flat)) continue
+      const zhVars = [...placeholders(zhFlat[key])].sort()
+      const targetVars = [...placeholders(flat[key])].sort()
+      if (zhVars.join(',') !== targetVars.join(',')) {
+        mismatches.push({ locale: name, key, zh: zhVars, [name]: targetVars })
+      }
     }
   }
   assert.deepEqual(mismatches, [], `Placeholder mismatches: ${JSON.stringify(mismatches)}`)

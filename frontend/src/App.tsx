@@ -23,7 +23,7 @@ import { CloudVaultStatusPill } from './components/CloudVaultStatusPill'
 import { usePageMotion } from './hooks/usePageMotion'
 import { setLanguage, normalizeLocale } from './i18n'
 import { useResizable } from './hooks/useResizable'
-import { Settings2, Brain, BookOpenText, Plug, Wrench, ChevronRight, BarChart3, Hexagon, Search, PanelLeftClose, PanelLeftOpen, Home, Workflow, LogOut, KanbanSquare, MessageSquare, Cpu } from 'lucide-react'
+import { Settings2, Brain, BookOpenText, Plug, Wrench, ChevronRight, BarChart3, Hexagon, Search, PanelLeftClose, PanelLeftOpen, Home, LogOut, KanbanSquare } from 'lucide-react'
 import logoUrl from './assets/logo.png'
 import { CloseBehaviorDialog } from './features/desktop/CloseBehaviorDialog'
 import { AnnualLetterInviteModal } from './features/annual-letter/AnnualLetterInviteModal'
@@ -43,6 +43,7 @@ const MEMORY_PAGES = ['memory', 'memory-graph', 'knowledge-vault', 'code-graph',
 const SKILL_PAGES = ['skills', 'published-skills', 'skill-corpus'] as const
 const MCP_PAGES = ['mcp-library', 'mcp-tools', 'mcp-calls', 'mcp-errors'] as const
 const TOOL_PAGES = ['ports', 'network', 'env-vars'] as const
+const WORKSPACE_PAGES = ['workspace-board', 'agent-pods', 'agents-runners', 'fleet-specs'] as const
 const SETTINGS_PAGES = ['settings-general', 'settings-llm', 'settings-memory', 'settings-cloud'] as const
 const KEPT_PAGES: readonly string[] = [...MEMORY_PAGES, ...SKILL_PAGES, 'workspace-board', 'agent-pods', 'agents-runners', 'fleet-specs', 'usage']
 let frontendReadyReported = false
@@ -128,7 +129,7 @@ export default function App() {
   const [skillsAutoSync, setSkillsAutoSync] = useState(false)
   // Preserve the remaining module navigation preferences.
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => {
-    try { const saved = JSON.parse(localStorage.getItem('ui.navGroups') ?? 'null'); if (Array.isArray(saved)) return new Set(saved.filter((value): value is string => typeof value === 'string' && ['memory', 'skills', 'mcp', 'toolbox', 'settings'].includes(value))) } catch { /* Start with collapsed navigation groups. */ }
+    try { const saved = JSON.parse(localStorage.getItem('ui.navGroups') ?? 'null'); if (Array.isArray(saved)) return new Set(saved.filter((value): value is string => typeof value === 'string' && ['memory', 'skills', 'workspace', 'mcp', 'toolbox', 'settings'].includes(value))) } catch { /* Start with collapsed navigation groups. */ }
     return new Set()
   })
   useEffect(() => { localStorage.setItem('ui.navGroups', JSON.stringify([...expandedGroups])) }, [expandedGroups])
@@ -140,6 +141,7 @@ export default function App() {
     const groupMap: Record<string, string> = {}
     for (const p of MEMORY_PAGES) groupMap[p] = 'memory'
     for (const p of SKILL_PAGES) groupMap[p] = 'skills'
+    for (const p of WORKSPACE_PAGES) groupMap[p] = 'workspace'
     for (const p of MCP_PAGES) groupMap[p] = 'mcp'
     for (const p of TOOL_PAGES) groupMap[p] = 'toolbox'
     for (const p of SETTINGS_PAGES) groupMap[p] = 'settings'
@@ -282,10 +284,7 @@ export default function App() {
   const navigationFamilies: Array<{ group: string; icon: ReactNode; pages: Array<[NavPage, string]> }> = [
     { group: t('nav.memory'), icon: <Brain size={17} />, pages: [['memory', 'nav.memoryOverview'], ['memory-graph', 'nav.memoryGraph'], ['knowledge-vault', 'nav.knowledgeVault'], ['code-graph', 'nav.codeGraph'], ['memory-capture', 'nav.memoryCapture'], ['memory-injection', 'nav.memoryInjection'], ['pending-memories', 'nav.memoryPending'], ['organized-conversations', 'nav.memoryOrganized'], ['memory-dreaming', 'nav.memoryDreaming'], ['memory-letter', 'nav.memoryLetter']] },
     { group: t('nav.skills'), icon: <BookOpenText size={17} />, pages: [['skills', 'nav.skillsLocal'], ['published-skills', 'nav.skillsPublished'], ['skill-corpus', 'nav.skillsCorpus']] },
-    { group: t('nav.workspaceBoard'), icon: <KanbanSquare size={17} />, pages: [['workspace-board', 'nav.workspaceBoard']] },
-    { group: t('nav.agentPods'), icon: <MessageSquare size={17} />, pages: [['agent-pods', 'nav.agentPods']] },
-    { group: t('nav.agentsRunners'), icon: <Cpu size={17} />, pages: [['agents-runners', 'nav.agentsRunners']] },
-    { group: t('nav.fleetSpecs'), icon: <Workflow size={17} />, pages: [['fleet-specs', 'nav.fleetSpecs']] },
+    { group: t('nav.workspace'), icon: <KanbanSquare size={17} />, pages: [['workspace-board', 'nav.workspaceBoard'], ['agent-pods', 'nav.agentPods'], ['agents-runners', 'nav.agentsRunners'], ['fleet-specs', 'nav.fleetSpecs']] },
     { group: t('nav.mcpLibrary'), icon: <Plug size={17} />, pages: [['mcp-library', 'nav.mcpServices'], ['mcp-tools', 'nav.mcpTools'], ['mcp-calls', 'nav.mcpCalls'], ['mcp-errors', 'nav.mcpErrors']] },
     { group: t('nav.plaza'), icon: <Hexagon size={17} />, pages: [['plaza', 'nav.plaza']] },
     { group: t('nav.usage'), icon: <BarChart3 size={17} />, pages: [['usage', 'nav.usage']] },
@@ -397,30 +396,28 @@ export default function App() {
             ]).map(sub => <SidebarNavItem key={sub.id} label={sub.label} active={page === sub.id} onClick={() => setPage(sub.id)} indent />)}
           </SidebarNavGroup>
 
-          <SidebarNavItem
+          <SidebarNavGroup
             icon={<KanbanSquare className="h-4 w-4" />}
-            label={t('nav.workspaceBoard')}
-            active={page === 'workspace-board'}
-            onClick={openWorkspaceBoard}
-          />
-          <SidebarNavItem
-            icon={<MessageSquare className="h-4 w-4" />}
-            label={t('nav.agentPods')}
-            active={page === 'agent-pods'}
-            onClick={openAgentPods}
-          />
-          <SidebarNavItem
-            icon={<Cpu className="h-4 w-4" />}
-            label={t('nav.agentsRunners')}
-            active={page === 'agents-runners'}
-            onClick={openAgentsRunners}
-          />
-          <SidebarNavItem
-            icon={<Workflow className="h-4 w-4" />}
-            label={t('nav.fleetSpecs')}
-            active={page === 'fleet-specs'}
-            onClick={openFleetSpecs}
-          />
+            label={t('nav.workspace')}
+            active={WORKSPACE_PAGES.includes(page as typeof WORKSPACE_PAGES[number])}
+            expanded={expandedGroups.has('workspace')}
+            onToggle={() => toggleNavGroup('workspace', WORKSPACE_PAGES, 'workspace-board')}
+          >
+            {([
+              { id: 'workspace-board' as NavPage, label: t('nav.workspaceBoard'), onClick: openWorkspaceBoard },
+              { id: 'agent-pods' as NavPage, label: t('nav.agentPods'), onClick: openAgentPods },
+              { id: 'agents-runners' as NavPage, label: t('nav.agentsRunners'), onClick: openAgentsRunners },
+              { id: 'fleet-specs' as NavPage, label: t('nav.fleetSpecs'), onClick: openFleetSpecs },
+            ]).map(sub => (
+              <SidebarNavItem
+                key={sub.id}
+                label={sub.label}
+                active={page === sub.id}
+                onClick={sub.onClick}
+                indent
+              />
+            ))}
+          </SidebarNavGroup>
 
           <SidebarNavItem
             icon={<Hexagon className="h-4 w-4" />}

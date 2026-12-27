@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import {
   AlertTriangle,
-  BookOpen,
   CalendarDays,
   Check,
   Copy,
@@ -78,12 +78,13 @@ type Tab = 'docs' | 'preamble' | 'health'
 const KINDS = ['rule', 'spec', 'decision', 'standard', 'research', 'lesson', 'journal', 'overview', 'note']
 
 function partitionBadge(p: string): string {
-  if (p === 'shared') return 'bg-sky-100 text-sky-800 dark:bg-sky-900/40 dark:text-sky-300'
-  if (p === 'project') return 'bg-violet-100 text-violet-800 dark:bg-violet-900/40 dark:text-violet-300'
-  return 'bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300'
+  if (p === 'shared') return 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
+  if (p === 'project') return 'bg-[var(--app-accent-soft)] text-[var(--app-accent)]'
+  return 'bg-[var(--app-layer)] text-[var(--app-secondary)]'
 }
 
 export function KnowledgeVault({ active = true }: { active?: boolean }) {
+  const { t } = useTranslation()
   const [tab, setTab] = useState<Tab>('docs')
   const [notebooks, setNotebooks] = useState<Notebook[]>([])
   const [activeNotebook, setActiveNotebook] = useState<string>('')
@@ -188,13 +189,13 @@ export function KnowledgeVault({ active = true }: { active?: boolean }) {
   }, [refresh, loadPreamble, loadHealth, tab])
 
   async function addNotebook() {
-    const picked = await open({ directory: true, title: 'Select Project Folder for Notebook' })
+    const picked = await open({ directory: true, title: t('hubPages.knowledgeVault.selectNotebookTitle') })
     if (typeof picked !== 'string' || !picked) return
     const name = picked.split(/[\\/]/).filter(Boolean).pop() || 'notebook'
     try {
       const nb = await invoke<Notebook>('knowledge_add_notebook', { name, root_path: picked })
       setActiveNotebook(nb.id)
-      flash('ok', `Added notebook "${nb.name}"`)
+      flash('ok', t('hubPages.knowledgeVault.notebookAdded', { name: nb.name }))
     } catch (e) {
       flash('err', e instanceof Error ? e.message : String(e))
     }
@@ -224,7 +225,7 @@ export function KnowledgeVault({ active = true }: { active?: boolean }) {
 
   async function saveDoc() {
     if (!editing.rel_path.trim() || !editing.title.trim()) {
-      flash('err', 'Path and title are required.')
+      flash('err', t('hubPages.knowledgeVault.missingFields'))
       return
     }
     setSaving(true)
@@ -237,12 +238,12 @@ export function KnowledgeVault({ active = true }: { active?: boolean }) {
           title: editing.title.trim(),
           kind: editing.kind,
           status: editing.status,
-          tags: editing.tags.split(',').map((t) => t.trim()).filter(Boolean),
+          tags: editing.tags.split(',').map((tItem) => tItem.trim()).filter(Boolean),
           read_if: editing.read_if.trim() || null,
           body: editing.body,
         },
       })
-      flash('ok', `Saved ${editing.partition}:${editing.rel_path}`)
+      flash('ok', t('hubPages.knowledgeVault.savedMsg', { partition: editing.partition, path: editing.rel_path }))
     } catch (e) {
       flash('err', e instanceof Error ? e.message : String(e))
     } finally {
@@ -280,39 +281,31 @@ export function KnowledgeVault({ active = true }: { active?: boolean }) {
         partition: summary.partition,
         rel_path: summary.rel_path,
       })
-      flash('ok', `Deleted ${summary.rel_path}`)
+      flash('ok', t('hubPages.knowledgeVault.deletedMsg', { path: summary.rel_path }))
     } catch (e) {
       flash('err', e instanceof Error ? e.message : String(e))
     }
   }
 
+  const inputClass =
+    'rounded-md border border-[var(--app-control-stroke)] bg-[var(--app-surface)] px-2.5 py-1.5 text-xs text-[var(--app-text)] placeholder:text-[var(--app-tertiary)] focus:border-[var(--app-accent)] focus:outline-none'
+
   return (
-    <div className="flex flex-1 flex-col overflow-hidden">
-      {/* Header matching HiveDock surface + page gutter */}
-      <header
-        className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-200 bg-white py-3.5 dark:border-gray-800 dark:bg-gray-900"
-        style={{ paddingInline: 'var(--app-page-gutter)' }}
-      >
-        <div className="flex items-center gap-3">
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-violet-100 text-violet-700 dark:bg-violet-900/40 dark:text-violet-300">
-            <BookOpen className="h-5 w-5" />
-          </div>
-          <div>
-            <h1 className="text-base font-semibold text-gray-900 dark:text-gray-100">
-              Knowledge Vault
-            </h1>
-            <p className="text-xs text-gray-500 dark:text-gray-400">
-              Partitioned Markdown docs (user / project / shared) · Project notebooks · Deterministic agent preamble
-            </p>
-          </div>
+    <div className="flex h-full flex-col overflow-hidden bg-[var(--app-canvas)]">
+      <header className="fluent-page-header flex flex-wrap items-center justify-between gap-3 border-b border-[var(--app-stroke)] bg-[var(--app-surface)] px-[var(--app-page-gutter)] py-4">
+        <div>
+          <h1 className="text-[var(--app-text)]">{t('hubPages.knowledgeVault.title')}</h1>
+          <p className="mt-0.5 text-xs text-[var(--app-secondary)]">
+            {t('hubPages.knowledgeVault.subtitle')}
+          </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <select
             value={activeNotebook}
             onChange={(e) => setActiveNotebook(e.target.value)}
-            className="rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-xs text-gray-800 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100"
+            className={inputClass}
           >
-            <option value="">Personal Vault Only (user)</option>
+            <option value="">{t('hubPages.knowledgeVault.personalOnly')}</option>
             {notebooks.map((nb) => (
               <option key={nb.id} value={nb.id}>
                 {nb.name} ({nb.doc_count})
@@ -322,68 +315,64 @@ export function KnowledgeVault({ active = true }: { active?: boolean }) {
           <button
             type="button"
             onClick={() => void addNotebook()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--app-stroke)] bg-[var(--app-surface)] px-3 py-1.5 text-xs font-medium text-[var(--app-text)] hover:bg-[var(--app-hover)]"
           >
             <FolderOpen className="h-3.5 w-3.5" />
-            Attach Notebook
+            {t('hubPages.knowledgeVault.attachNotebook')}
           </button>
           <button
             type="button"
             onClick={() => void openDaily()}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-violet-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-violet-500"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
           >
             <CalendarDays className="h-3.5 w-3.5" />
-            Daily Log
+            {t('hubPages.knowledgeVault.dailyLog')}
           </button>
         </div>
       </header>
 
       {notice && (
         <div
-          className={`mt-3 rounded-lg border px-3 py-2 text-xs ${
+          className={`mx-[var(--app-page-gutter)] mt-3 rounded-lg border px-3 py-2 text-xs ${
             notice.kind === 'ok'
-              ? 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900/50 dark:bg-emerald-950/40 dark:text-emerald-200'
-              : 'border-red-200 bg-red-50 text-red-800 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-200'
+              ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+              : 'border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-300'
           }`}
-          style={{ marginInline: 'var(--app-page-gutter)' }}
         >
           {notice.text}
         </div>
       )}
 
       {/* Tabs */}
-      <div
-        className="flex items-center gap-1 border-b border-gray-200 pt-2 dark:border-gray-800"
-        style={{ paddingInline: 'var(--app-page-gutter)' }}
-      >
+      <div className="flex items-center gap-1 border-b border-[var(--app-stroke)] px-[var(--app-page-gutter)] pt-2">
         {([
-          { id: 'docs', label: `Documents (${docs.length})`, icon: FileText },
-          { id: 'preamble', label: 'Agent Preamble', icon: Sparkles },
-          { id: 'health', label: 'Vault Health', icon: HeartPulse },
-        ] as const).map((t) => (
+          { id: 'docs', label: t('hubPages.knowledgeVault.tabDocs', { count: docs.length }), icon: FileText },
+          { id: 'preamble', label: t('hubPages.knowledgeVault.tabPreamble'), icon: Sparkles },
+          { id: 'health', label: t('hubPages.knowledgeVault.tabHealth'), icon: HeartPulse },
+        ] as const).map((item) => (
           <button
-            key={t.id}
+            key={item.id}
             type="button"
-            onClick={() => setTab(t.id)}
+            onClick={() => setTab(item.id)}
             className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-medium transition ${
-              tab === t.id
-                ? 'border-violet-600 text-violet-700 dark:border-violet-400 dark:text-violet-300'
-                : 'border-transparent text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-gray-200'
+              tab === item.id
+                ? 'border-[var(--app-accent)] text-[var(--app-accent)]'
+                : 'border-transparent text-[var(--app-secondary)] hover:text-[var(--app-text)]'
             }`}
           >
-            <t.icon className="h-3.5 w-3.5" />
-            {t.label}
+            <item.icon className="h-3.5 w-3.5" />
+            {item.label}
           </button>
         ))}
-        {loading && <Loader2 className="ml-auto h-3.5 w-3.5 animate-spin text-gray-400" />}
+        {loading && <Loader2 className="ml-auto h-3.5 w-3.5 animate-spin text-[var(--app-secondary)]" />}
       </div>
 
-      <div className="flex-1 overflow-hidden py-4" style={{ paddingInline: 'var(--app-page-gutter)' }}>
+      <div className="flex-1 overflow-hidden px-[var(--app-page-gutter)] py-4">
         {tab === 'docs' && (
           <div className="grid h-full gap-4 lg:grid-cols-[320px_1fr]">
             {/* Doc List */}
-            <div className="flex min-h-0 flex-col rounded-xl border border-gray-200 bg-white dark:border-gray-800 dark:bg-gray-900">
-              <div className="flex items-center gap-1 border-b border-gray-200 p-2 dark:border-gray-800">
+            <div className="flex min-h-0 flex-col rounded-xl border border-[var(--app-stroke)] bg-[var(--app-surface)]">
+              <div className="flex items-center gap-1 border-b border-[var(--app-stroke)] p-2">
                 {(['all', 'user', 'project', 'shared'] as const).map((p) => (
                   <button
                     key={p}
@@ -391,11 +380,11 @@ export function KnowledgeVault({ active = true }: { active?: boolean }) {
                     onClick={() => setPartFilter(p)}
                     className={`rounded-md px-2 py-1 text-[11px] font-medium capitalize transition ${
                       partFilter === p
-                        ? 'bg-violet-100 text-violet-800 dark:bg-violet-900/40 dark:text-violet-200'
-                        : 'text-gray-500 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-800'
+                        ? 'bg-[var(--app-accent-soft)] text-[var(--app-accent)]'
+                        : 'text-[var(--app-secondary)] hover:bg-[var(--app-hover)]'
                     }`}
                   >
-                    {p}
+                    {p === 'all' ? t('hubPages.knowledgeVault.filterAll') : p}
                   </button>
                 ))}
                 <button
@@ -412,8 +401,8 @@ export function KnowledgeVault({ active = true }: { active?: boolean }) {
                       body: '## Context\n\n## Decision\n\n## Consequences\n',
                     })
                   }
-                  className="ml-auto rounded-md p-1 text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800"
-                  title="New doc"
+                  className="ml-auto rounded-md p-1 text-[var(--app-secondary)] hover:bg-[var(--app-hover)]"
+                  title={t('hubPages.knowledgeVault.newDoc')}
                 >
                   <Plus className="h-3.5 w-3.5" />
                 </button>
@@ -422,7 +411,7 @@ export function KnowledgeVault({ active = true }: { active?: boolean }) {
                 {docs.map((doc) => (
                   <div
                     key={doc.id}
-                    className="group flex items-start justify-between gap-2 rounded-lg border border-transparent px-2.5 py-2 hover:border-gray-200 hover:bg-gray-50 dark:hover:border-gray-700 dark:hover:bg-gray-800/60"
+                    className="group flex items-start justify-between gap-2 rounded-lg border border-transparent px-2.5 py-2 hover:border-[var(--app-stroke)] hover:bg-[var(--app-layer)]"
                   >
                     <button
                       type="button"
@@ -433,19 +422,19 @@ export function KnowledgeVault({ active = true }: { active?: boolean }) {
                         <span className={`rounded px-1.5 py-0.5 text-[9px] font-medium uppercase ${partitionBadge(doc.partition)}`}>
                           {doc.partition}
                         </span>
-                        <span className="truncate text-xs font-medium text-gray-900 dark:text-gray-100">
+                        <span className="truncate text-xs font-medium text-[var(--app-text)]">
                           {doc.title}
                         </span>
                       </div>
-                      <p className="mt-0.5 truncate font-mono text-[10px] text-gray-400">
+                      <p className="mt-0.5 truncate font-mono text-[10px] text-[var(--app-secondary)]">
                         {doc.rel_path} · {doc.kind} · {doc.words}w
                       </p>
                     </button>
                     <button
                       type="button"
                       onClick={() => void deleteDoc(doc)}
-                      className="hidden rounded p-1 text-gray-400 hover:text-red-500 group-hover:block"
-                      title="Delete"
+                      className="hidden rounded p-1 text-[var(--app-secondary)] hover:text-red-500 group-hover:block"
+                      title={t('common.delete')}
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -455,29 +444,29 @@ export function KnowledgeVault({ active = true }: { active?: boolean }) {
             </div>
 
             {/* Markdown Editor */}
-            <div className="flex min-h-0 flex-col rounded-xl border border-gray-200 bg-white dark:border-gray-800 dark:bg-gray-900">
-              <div className="grid gap-2 border-b border-gray-200 p-3 dark:border-gray-800 sm:grid-cols-4">
+            <div className="flex min-h-0 flex-col rounded-xl border border-[var(--app-stroke)] bg-[var(--app-surface)]">
+              <div className="grid gap-2 border-b border-[var(--app-stroke)] p-3 sm:grid-cols-4">
                 <input
                   value={editing.title}
                   onChange={(e) => setEditing((v) => ({ ...v, title: e.target.value }))}
-                  placeholder="Document title"
-                  className="rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-xs dark:border-gray-700 dark:bg-gray-950 sm:col-span-2"
+                  placeholder={t('hubPages.knowledgeVault.titlePlaceholder')}
+                  className={`sm:col-span-2 ${inputClass}`}
                 />
                 <select
                   value={editing.partition}
                   onChange={(e) =>
                     setEditing((v) => ({ ...v, partition: e.target.value as 'user' | 'project' | 'shared' }))
                   }
-                  className="rounded-lg border border-gray-300 bg-white px-2 py-1.5 text-xs dark:border-gray-700 dark:bg-gray-950"
+                  className={inputClass}
                 >
-                  <option value="user">user (global)</option>
-                  <option value="project" disabled={!activeNotebook}>project (private)</option>
-                  <option value="shared" disabled={!activeNotebook}>shared (repo)</option>
+                  <option value="user">{t('hubPages.knowledgeVault.partUser')}</option>
+                  <option value="project" disabled={!activeNotebook}>{t('hubPages.knowledgeVault.partProject')}</option>
+                  <option value="shared" disabled={!activeNotebook}>{t('hubPages.knowledgeVault.partShared')}</option>
                 </select>
                 <select
                   value={editing.kind}
                   onChange={(e) => setEditing((v) => ({ ...v, kind: e.target.value }))}
-                  className="rounded-lg border border-gray-300 bg-white px-2 py-1.5 text-xs dark:border-gray-700 dark:bg-gray-950"
+                  className={inputClass}
                 >
                   {KINDS.map((k) => (
                     <option key={k} value={k}>{k}</option>
@@ -486,37 +475,37 @@ export function KnowledgeVault({ active = true }: { active?: boolean }) {
                 <input
                   value={editing.rel_path}
                   onChange={(e) => setEditing((v) => ({ ...v, rel_path: e.target.value }))}
-                  placeholder="rules/example.md"
-                  className="rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 font-mono text-xs dark:border-gray-700 dark:bg-gray-950 sm:col-span-2"
+                  placeholder={t('hubPages.knowledgeVault.pathPlaceholder')}
+                  className={`font-mono sm:col-span-2 ${inputClass}`}
                 />
                 <input
                   value={editing.read_if}
                   onChange={(e) => setEditing((v) => ({ ...v, read_if: e.target.value }))}
-                  placeholder="read_if: e.g. editing auth middleware"
-                  className="rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-xs dark:border-gray-700 dark:bg-gray-950 sm:col-span-2"
+                  placeholder={t('hubPages.knowledgeVault.readIfPlaceholder')}
+                  className={`sm:col-span-2 ${inputClass}`}
                 />
               </div>
               <textarea
                 value={editing.body}
                 onChange={(e) => setEditing((v) => ({ ...v, body: e.target.value }))}
-                placeholder="Write Markdown documentation. Link other notes with [[Note Title]]..."
-                className="flex-1 resize-none bg-transparent p-3.5 font-mono text-xs leading-relaxed text-gray-800 focus:outline-none dark:text-gray-200"
+                placeholder={t('hubPages.knowledgeVault.bodyPlaceholder')}
+                className="flex-1 resize-none bg-transparent p-3.5 font-mono text-xs leading-relaxed text-[var(--app-text)] placeholder:text-[var(--app-tertiary)] focus:outline-none"
               />
-              <div className="flex items-center justify-between border-t border-gray-200 px-3.5 py-2.5 dark:border-gray-800">
+              <div className="flex items-center justify-between border-t border-[var(--app-stroke)] px-3.5 py-2.5">
                 <input
                   value={editing.tags}
                   onChange={(e) => setEditing((v) => ({ ...v, tags: e.target.value }))}
-                  placeholder="tags, comma, separated"
-                  className="w-64 rounded-md border border-gray-300 bg-white px-2 py-1 text-xs dark:border-gray-700 dark:bg-gray-950"
+                  placeholder={t('hubPages.knowledgeVault.tagsPlaceholder')}
+                  className={`w-64 py-1 ${inputClass}`}
                 />
                 <button
                   type="button"
                   onClick={() => void saveDoc()}
                   disabled={saving}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-violet-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-violet-500 disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
                 >
                   {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
-                  Save Markdown
+                  {t('hubPages.knowledgeVault.saveMarkdown')}
                 </button>
               </div>
             </div>
@@ -524,16 +513,20 @@ export function KnowledgeVault({ active = true }: { active?: boolean }) {
         )}
 
         {tab === 'preamble' && (
-          <div className="mx-auto flex h-full max-w-4xl flex-col rounded-xl border border-gray-200 bg-white dark:border-gray-800 dark:bg-gray-900">
-            <div className="flex items-center justify-between border-b border-gray-200 px-4 py-3 dark:border-gray-800">
+          <div className="mx-auto flex h-full max-w-4xl flex-col rounded-xl border border-[var(--app-stroke)] bg-[var(--app-surface)]">
+            <div className="flex items-center justify-between border-b border-[var(--app-stroke)] px-4 py-3">
               <div>
-                <h2 className="text-sm font-semibold text-gray-900 dark:text-gray-100">
-                  Deterministic Session Preamble
+                <h2 className="text-sm font-semibold text-[var(--app-text)]">
+                  {t('hubPages.knowledgeVault.preambleTitle')}
                 </h2>
-                <p className="text-[11px] text-gray-500">
+                <p className="text-[11px] text-[var(--app-secondary)]">
                   {preamble
-                    ? `${preamble.included_docs} inlined · ${preamble.conditional_entries} read_if entries · ~${preamble.estimated_tokens} tokens · GET /knowledge/preamble`
-                    : 'Generating...'}
+                    ? t('hubPages.knowledgeVault.preambleMeta', {
+                        docs: preamble.included_docs,
+                        entries: preamble.conditional_entries,
+                        tokens: preamble.estimated_tokens,
+                      })
+                    : t('hubPages.knowledgeVault.generating')}
                 </p>
               </div>
               <button
@@ -544,13 +537,13 @@ export function KnowledgeVault({ active = true }: { active?: boolean }) {
                   setCopied(true)
                   window.setTimeout(() => setCopied(false), 1800)
                 }}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium hover:bg-gray-50 dark:border-gray-700 dark:hover:bg-gray-800"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--app-stroke)] bg-[var(--app-surface)] px-3 py-1.5 text-xs font-medium text-[var(--app-text)] hover:bg-[var(--app-hover)]"
               >
                 {copied ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
-                {copied ? 'Copied' : 'Copy'}
+                {copied ? t('common.copied') : t('common.copy')}
               </button>
             </div>
-            <pre className="flex-1 overflow-auto whitespace-pre-wrap p-4 font-mono text-xs leading-relaxed text-gray-800 dark:text-gray-200">
+            <pre className="flex-1 overflow-auto whitespace-pre-wrap p-4 font-mono text-xs leading-relaxed text-[var(--app-text)]">
               {preamble?.markdown || ''}
             </pre>
           </div>
@@ -560,37 +553,37 @@ export function KnowledgeVault({ active = true }: { active?: boolean }) {
           <div className="mx-auto max-w-4xl space-y-4 overflow-y-auto">
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
               {[
-                { label: 'Total Docs', value: health.total_docs },
-                { label: 'Total Tokens', value: health.estimated_tokens },
-                { label: 'Broken [[Links]]', value: health.broken_links },
-                { label: 'Orphan Notes', value: health.orphan_docs },
+                { label: t('hubPages.knowledgeVault.kpiTotalDocs'), value: health.total_docs },
+                { label: t('hubPages.knowledgeVault.kpiTotalTokens'), value: health.estimated_tokens },
+                { label: t('hubPages.knowledgeVault.kpiBrokenLinks'), value: health.broken_links },
+                { label: t('hubPages.knowledgeVault.kpiOrphans'), value: health.orphan_docs },
               ].map((k) => (
-                <div key={k.label} className="rounded-xl border border-gray-200 bg-white px-3.5 py-3 dark:border-gray-800 dark:bg-gray-900">
-                  <p className="text-[11px] text-gray-500">{k.label}</p>
-                  <p className="text-lg font-semibold text-gray-900 dark:text-gray-100">{k.value}</p>
+                <div key={k.label} className="rounded-xl border border-[var(--app-stroke)] bg-[var(--app-surface)] px-3.5 py-3">
+                  <p className="text-[11px] text-[var(--app-secondary)]">{k.label}</p>
+                  <p className="text-lg font-semibold text-[var(--app-text)]">{k.value}</p>
                 </div>
               ))}
             </div>
-            <div className="rounded-xl border border-gray-200 bg-white p-4 dark:border-gray-800 dark:bg-gray-900">
-              <h3 className="mb-2 text-sm font-semibold text-gray-900 dark:text-gray-100">
-                Audit Issues ({health.issues.length})
+            <div className="rounded-xl border border-[var(--app-stroke)] bg-[var(--app-surface)] p-4">
+              <h3 className="mb-2 text-sm font-semibold text-[var(--app-text)]">
+                {t('hubPages.knowledgeVault.auditIssues', { count: health.issues.length })}
               </h3>
               {health.issues.length === 0 ? (
                 <p className="text-xs text-emerald-600 dark:text-emerald-400">
-                  Vault is clean — zero broken wikilinks or orphan documents.
+                  {t('hubPages.knowledgeVault.vaultClean')}
                 </p>
               ) : (
                 <div className="space-y-1.5">
                   {health.issues.map((issue, idx) => (
-                    <div key={idx} className="flex items-start gap-2 rounded-lg border border-gray-200 px-3 py-2 text-xs dark:border-gray-800">
+                    <div key={idx} className="flex items-start gap-2 rounded-lg border border-[var(--app-stroke)] bg-[var(--app-layer)] px-3 py-2 text-xs">
                       <AlertTriangle
                         className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${
                           issue.severity === 'error' ? 'text-red-500' : issue.severity === 'warn' ? 'text-amber-500' : 'text-sky-500'
                         }`}
                       />
                       <div className="min-w-0">
-                        <span className="font-mono text-[10px] text-gray-500">{issue.doc_id}</span>
-                        <p className="text-gray-800 dark:text-gray-200">{issue.message}</p>
+                        <span className="font-mono text-[10px] text-[var(--app-secondary)]">{issue.doc_id}</span>
+                        <p className="text-[var(--app-text)]">{issue.message}</p>
                       </div>
                     </div>
                   ))}

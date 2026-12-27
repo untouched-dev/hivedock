@@ -69,14 +69,14 @@ export function LoginScreen({ onAuthenticated, mailConfigured }: Props) {
   }
 
   return (
-    <div className="fluent-app flex min-h-full items-center justify-center bg-gray-100 p-6 dark:bg-gray-950">
-      <div className="w-full max-w-md rounded-2xl border border-gray-200 bg-white p-7 shadow-xl dark:border-gray-800 dark:bg-gray-900">
+    <div className="fluent-app flex min-h-full items-center justify-center bg-[var(--app-canvas)] p-6">
+      <div className="w-full max-w-md rounded-2xl border border-[var(--app-stroke)] bg-[var(--app-surface)] p-7 shadow-xl">
         <div className="mb-6 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <img src={logoUrl} alt="HiveDock" className="h-10 w-10 rounded-xl" />
             <div>
-              <h1 className="text-lg font-semibold text-gray-900 dark:text-gray-100">HiveDock</h1>
-              <p className="text-xs text-gray-500 dark:text-gray-400">
+              <h1 className="text-lg font-semibold text-[var(--app-text)]">HiveDock</h1>
+              <p className="text-xs text-[var(--app-secondary)]">
                 {t('auth.subtitle')}
               </p>
             </div>
@@ -131,7 +131,7 @@ export function LoginScreen({ onAuthenticated, mailConfigured }: Props) {
           <button
             type="submit"
             disabled={busy}
-            className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-violet-600 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-violet-500 disabled:opacity-50"
+            className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-blue-700 disabled:opacity-50"
           >
             {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />}
             {t('auth.signIn')}
@@ -142,7 +142,7 @@ export function LoginScreen({ onAuthenticated, mailConfigured }: Props) {
               type="button"
               disabled={sending}
               onClick={() => void handleSendKey()}
-              className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-gray-300 bg-white px-4 py-2 text-xs font-medium text-gray-700 transition hover:bg-gray-50 disabled:opacity-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700"
+              className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-[var(--app-stroke)] bg-[var(--app-surface)] px-4 py-2 text-xs font-medium text-[var(--app-text)] transition hover:bg-[var(--app-hover)] disabled:opacity-50"
             >
               {sending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Mail className="h-3.5 w-3.5" />}
               {t('auth.sendKey')}

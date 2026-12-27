@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import {
   AlertTriangle,
   Check,
   Code2,
   FolderOpen,
-  GitBranch,
   Loader2,
   Plus,
   RefreshCw,
@@ -61,17 +61,18 @@ interface CodeMemory {
 function statusPill(status: string): string {
   switch (status) {
     case 'approved':
-      return 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300'
+      return 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
     case 'stale':
-      return 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300'
+      return 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
     case 'rejected':
-      return 'bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-300'
+      return 'bg-red-500/15 text-red-700 dark:text-red-300'
     default:
-      return 'bg-sky-100 text-sky-800 dark:bg-sky-900/40 dark:text-sky-300'
+      return 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
   }
 }
 
 export function CodeGraph({ active = true }: { active?: boolean }) {
+  const { t } = useTranslation()
   const [repoInput, setRepoInput] = useState('')
   const [query, setQuery] = useState('')
   const [summary, setSummary] = useState<CodeGraphSummary | null>(null)
@@ -129,7 +130,7 @@ export function CodeGraph({ active = true }: { active?: boolean }) {
   async function indexRepo(target?: string) {
     const repo = (target ?? repoInput).trim()
     if (!repo) {
-      flash('err', 'Choose a repository directory first.')
+      flash('err', t('hubPages.codeGraph.repoRequired'))
       return
     }
     setIndexing(true)
@@ -139,7 +140,7 @@ export function CodeGraph({ active = true }: { active?: boolean }) {
       })
       flash(
         rep.newly_stale > 0 ? 'err' : 'ok',
-        `Indexed ${rep.files_scanned} files, ${rep.symbols_indexed} symbols, ${rep.edges_indexed} edges${rep.newly_stale ? ` · ${rep.newly_stale} memories marked stale` : ''}`,
+        `${rep.files_scanned} files · ${rep.symbols_indexed} symbols · ${rep.edges_indexed} edges${rep.newly_stale ? ` · ${rep.newly_stale} stale` : ''}`,
       )
       await refresh()
     } catch (e) {
@@ -152,7 +153,7 @@ export function CodeGraph({ active = true }: { active?: boolean }) {
   async function draftMemory() {
     const repo = (repoInput || summary?.repo_path || '').trim()
     if (!repo || !draftFile.trim() || !draftTitle.trim()) {
-      flash('err', 'Repository, file path, and title are required.')
+      flash('err', t('hubPages.codeGraph.draftRequired'))
       return
     }
     try {
@@ -169,7 +170,7 @@ export function CodeGraph({ active = true }: { active?: boolean }) {
       })
       setDraftTitle('')
       setDraftContent('')
-      flash('ok', 'Drafted memory anchor for review.')
+      flash('ok', t('hubPages.codeGraph.draftSuccess'))
     } catch (e) {
       flash('err', e instanceof Error ? e.message : String(e))
     }
@@ -178,137 +179,123 @@ export function CodeGraph({ active = true }: { active?: boolean }) {
   async function review(id: string, action: 'approve' | 'reject' | 'revalidate') {
     try {
       await invoke('code_graph_review_memory', { id, action })
-      flash('ok', `Memory ${action}d.`)
+      flash('ok', t('hubPages.codeGraph.reviewSuccess', { action }))
     } catch (e) {
       flash('err', e instanceof Error ? e.message : String(e))
     }
   }
 
+  const inputClass =
+    'rounded-md border border-[var(--app-control-stroke)] bg-[var(--app-surface)] px-2.5 py-1.5 text-xs text-[var(--app-text)] placeholder:text-[var(--app-tertiary)] focus:border-[var(--app-accent)] focus:outline-none'
+
   return (
-    <div className="flex flex-1 flex-col overflow-hidden">
-      <header
-        className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-200 bg-white py-3.5 dark:border-gray-800 dark:bg-gray-900"
-        style={{ paddingInline: 'var(--app-page-gutter)' }}
-      >
-        <div className="flex items-center gap-3">
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-violet-100 text-violet-700 dark:bg-violet-900/40 dark:text-violet-300">
-            <GitBranch className="h-5 w-5" />
-          </div>
-          <div>
-            <h1 className="text-base font-semibold text-gray-900 dark:text-gray-100">
-              Code Graph &amp; Citations
-            </h1>
-            <p className="text-xs text-gray-500 dark:text-gray-400">
-              Local symbol map · Source-cited memory anchors · Human review · Automatic stale detection
-            </p>
-          </div>
+    <div className="flex h-full flex-col overflow-hidden bg-[var(--app-canvas)]">
+      <header className="fluent-page-header flex flex-wrap items-center justify-between gap-3 border-b border-[var(--app-stroke)] bg-[var(--app-surface)] px-[var(--app-page-gutter)] py-4">
+        <div>
+          <h1 className="text-[var(--app-text)]">{t('hubPages.codeGraph.title')}</h1>
+          <p className="mt-0.5 text-xs text-[var(--app-secondary)]">
+            {t('hubPages.codeGraph.subtitle')}
+          </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <input
             value={repoInput}
             onChange={(e) => setRepoInput(e.target.value)}
-            placeholder="/path/to/repo"
-            className="w-60 rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 font-mono text-xs dark:border-gray-700 dark:bg-gray-950"
+            placeholder={t('hubPages.codeGraph.repoPlaceholder')}
+            className={`w-60 font-mono ${inputClass}`}
           />
           <button
             type="button"
             onClick={() => {
-              void open({ directory: true, title: 'Select Repository Folder' }).then((p) => {
+              void open({ directory: true, title: t('hubPages.codeGraph.selectRepoTitle') }).then((p) => {
                 if (typeof p === 'string') {
                   setRepoInput(p)
                   void indexRepo(p)
                 }
               })
             }}
-            className="inline-flex items-center gap-1 rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-xs font-medium hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:hover:bg-gray-700"
+            className="inline-flex items-center gap-1 rounded-lg border border-[var(--app-stroke)] bg-[var(--app-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--app-text)] hover:bg-[var(--app-hover)]"
           >
             <FolderOpen className="h-3.5 w-3.5" />
-            Browse
+            {t('hubPages.codeGraph.browse')}
           </button>
           <button
             type="button"
             onClick={() => void indexRepo()}
             disabled={indexing}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-violet-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-violet-500 disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
           >
             {indexing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
-            Index Repo
+            {t('hubPages.codeGraph.indexRepo')}
           </button>
         </div>
       </header>
 
       {notice && (
         <div
-          className={`mt-3 rounded-lg border px-3 py-2 text-xs ${
+          className={`mx-[var(--app-page-gutter)] mt-3 rounded-lg border px-3 py-2 text-xs ${
             notice.kind === 'ok'
-              ? 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900/50 dark:bg-emerald-950/40 dark:text-emerald-200'
-              : 'border-red-200 bg-red-50 text-red-800 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-200'
+              ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+              : 'border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-300'
           }`}
-          style={{ marginInline: 'var(--app-page-gutter)' }}
         >
           {notice.text}
         </div>
       )}
 
-      <div
-        className="grid grid-cols-2 gap-3 pt-4 sm:grid-cols-6"
-        style={{ paddingInline: 'var(--app-page-gutter)' }}
-      >
+      <div className="grid grid-cols-2 gap-3 px-[var(--app-page-gutter)] pt-4 sm:grid-cols-6">
         {[
-          { label: 'Files', value: summary?.files ?? 0 },
-          { label: 'Symbols', value: summary?.symbols ?? 0 },
-          { label: 'Edges', value: summary?.edges ?? 0 },
-          { label: 'Approved', value: summary?.memories_approved ?? 0 },
-          { label: 'Draft Review', value: summary?.memories_draft ?? 0 },
-          { label: 'Stale Alerts', value: summary?.memories_stale ?? 0 },
+          { label: t('hubPages.codeGraph.kpiFiles'), value: summary?.files ?? 0 },
+          { label: t('hubPages.codeGraph.kpiSymbols'), value: summary?.symbols ?? 0 },
+          { label: t('hubPages.codeGraph.kpiEdges'), value: summary?.edges ?? 0 },
+          { label: t('hubPages.codeGraph.kpiApproved'), value: summary?.memories_approved ?? 0 },
+          { label: t('hubPages.codeGraph.kpiDraft'), value: summary?.memories_draft ?? 0 },
+          { label: t('hubPages.codeGraph.kpiStale'), value: summary?.memories_stale ?? 0 },
         ].map((k) => (
-          <div key={k.label} className="rounded-xl border border-gray-200 bg-white px-3 py-2 dark:border-gray-800 dark:bg-gray-900">
-            <p className="text-[11px] text-gray-500">{k.label}</p>
-            <p className="text-lg font-semibold text-gray-900 dark:text-gray-100">{k.value}</p>
+          <div key={k.label} className="rounded-xl border border-[var(--app-stroke)] bg-[var(--app-surface)] px-3 py-2">
+            <p className="text-[11px] text-[var(--app-secondary)]">{k.label}</p>
+            <p className="text-lg font-semibold text-[var(--app-text)]">{k.value}</p>
           </div>
         ))}
       </div>
 
-      <div
-        className="flex items-center gap-1 border-b border-gray-200 pt-3 dark:border-gray-800"
-        style={{ paddingInline: 'var(--app-page-gutter)' }}
-      >
+      <div className="flex items-center gap-1 border-b border-[var(--app-stroke)] px-[var(--app-page-gutter)] pt-3">
         <button
           type="button"
           onClick={() => setTab('symbols')}
           className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-medium ${
             tab === 'symbols'
-              ? 'border-violet-600 text-violet-700 dark:border-violet-400 dark:text-violet-300'
-              : 'border-transparent text-gray-500 dark:text-gray-400'
+              ? 'border-[var(--app-accent)] text-[var(--app-accent)]'
+              : 'border-transparent text-[var(--app-secondary)] hover:text-[var(--app-text)]'
           }`}
         >
           <Code2 className="h-3.5 w-3.5" />
-          Symbols ({summary?.nodes.length ?? 0})
+          {t('hubPages.codeGraph.tabSymbols', { count: summary?.nodes.length ?? 0 })}
         </button>
         <button
           type="button"
           onClick={() => setTab('memories')}
           className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-medium ${
             tab === 'memories'
-              ? 'border-violet-600 text-violet-700 dark:border-violet-400 dark:text-violet-300'
-              : 'border-transparent text-gray-500 dark:text-gray-400'
+              ? 'border-[var(--app-accent)] text-[var(--app-accent)]'
+              : 'border-transparent text-[var(--app-secondary)] hover:text-[var(--app-text)]'
           }`}
         >
           <AlertTriangle className="h-3.5 w-3.5" />
-          Cited Memories &amp; Review ({memories.length})
+          {t('hubPages.codeGraph.tabMemories', { count: memories.length })}
         </button>
       </div>
 
-      <div className="flex-1 overflow-y-auto py-4" style={{ paddingInline: 'var(--app-page-gutter)' }}>
+      <div className="flex-1 overflow-y-auto px-[var(--app-page-gutter)] py-4">
         {tab === 'symbols' ? (
           <div className="space-y-3">
-            <div className="flex items-center gap-2 rounded-xl border border-gray-200 bg-white px-3 py-2 dark:border-gray-800 dark:bg-gray-900">
-              <Search className="h-4 w-4 text-gray-400" />
+            <div className="flex items-center gap-2 rounded-xl border border-[var(--app-stroke)] bg-[var(--app-surface)] px-3 py-2">
+              <Search className="h-4 w-4 text-[var(--app-secondary)]" />
               <input
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Filter symbols or file paths..."
-                className="flex-1 bg-transparent text-xs focus:outline-none"
+                placeholder={t('hubPages.codeGraph.filterPlaceholder')}
+                className="flex-1 bg-transparent text-xs text-[var(--app-text)] placeholder:text-[var(--app-tertiary)] focus:outline-none"
               />
             </div>
             <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-3">
@@ -322,22 +309,22 @@ export function CodeGraph({ active = true }: { active?: boolean }) {
                     setDraftLine(node.line)
                     setTab('memories')
                   }}
-                  className="flex items-start justify-between gap-2 rounded-xl border border-gray-200 bg-white p-3 text-left transition hover:border-violet-400 dark:border-gray-800 dark:bg-gray-900"
+                  className="flex items-start justify-between gap-2 rounded-xl border border-[var(--app-stroke)] bg-[var(--app-surface)] p-3 text-left transition hover:border-[var(--app-accent)]"
                 >
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
-                      <span className="rounded bg-violet-100 px-1.5 py-0.5 font-mono text-[10px] text-violet-800 dark:bg-violet-900/40 dark:text-violet-300">
+                      <span className="rounded bg-[var(--app-accent-soft)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--app-accent)]">
                         {node.kind}
                       </span>
-                      <span className="truncate font-mono text-xs font-semibold text-gray-900 dark:text-gray-100">
+                      <span className="truncate font-mono text-xs font-semibold text-[var(--app-text)]">
                         {node.symbol}
                       </span>
                     </div>
-                    <p className="mt-1 truncate font-mono text-[10px] text-gray-500">
+                    <p className="mt-1 truncate font-mono text-[10px] text-[var(--app-secondary)]">
                       {node.file_path}:{node.line}
                     </p>
                   </div>
-                  <Plus className="mt-0.5 h-3.5 w-3.5 shrink-0 text-gray-400" />
+                  <Plus className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--app-secondary)]" />
                 </button>
               ))}
             </div>
@@ -345,53 +332,53 @@ export function CodeGraph({ active = true }: { active?: boolean }) {
         ) : (
           <div className="mx-auto max-w-5xl space-y-4">
             {/* Draft memory form */}
-            <div className="rounded-xl border border-gray-200 bg-white p-4 dark:border-gray-800 dark:bg-gray-900">
-              <h2 className="mb-2.5 text-sm font-semibold text-gray-900 dark:text-gray-100">
-                Draft Source-Cited Memory Anchor
+            <div className="rounded-xl border border-[var(--app-stroke)] bg-[var(--app-surface)] p-4">
+              <h2 className="mb-2.5 text-sm font-semibold text-[var(--app-text)]">
+                {t('hubPages.codeGraph.draftTitle')}
               </h2>
               <div className="grid gap-2 sm:grid-cols-4">
                 <input
                   value={draftFile}
                   onChange={(e) => setDraftFile(e.target.value)}
-                  placeholder="relative/file.rs"
-                  className="rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 font-mono text-xs dark:border-gray-700 dark:bg-gray-950 sm:col-span-2"
+                  placeholder={t('hubPages.codeGraph.filePlaceholder')}
+                  className={`font-mono sm:col-span-2 ${inputClass}`}
                 />
                 <input
                   value={draftSymbol}
                   onChange={(e) => setDraftSymbol(e.target.value)}
-                  placeholder="symbol"
-                  className="rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 font-mono text-xs dark:border-gray-700 dark:bg-gray-950"
+                  placeholder={t('hubPages.codeGraph.symbolPlaceholder')}
+                  className={`font-mono ${inputClass}`}
                 />
                 <input
                   type="number"
                   min={1}
                   value={draftLine}
                   onChange={(e) => setDraftLine(Number(e.target.value))}
-                  placeholder="line"
-                  className="rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 font-mono text-xs dark:border-gray-700 dark:bg-gray-950"
+                  placeholder={t('hubPages.codeGraph.linePlaceholder')}
+                  className={`font-mono ${inputClass}`}
                 />
                 <input
                   value={draftTitle}
                   onChange={(e) => setDraftTitle(e.target.value)}
-                  placeholder="Decision / constraint title"
-                  className="rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-xs dark:border-gray-700 dark:bg-gray-950 sm:col-span-4"
+                  placeholder={t('hubPages.codeGraph.anchorTitlePlaceholder')}
+                  className={`sm:col-span-4 ${inputClass}`}
                 />
                 <textarea
                   rows={2}
                   value={draftContent}
                   onChange={(e) => setDraftContent(e.target.value)}
-                  placeholder="Why this code works this way, invariants, gotchas..."
-                  className="rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-xs dark:border-gray-700 dark:bg-gray-950 sm:col-span-4"
+                  placeholder={t('hubPages.codeGraph.anchorContentPlaceholder')}
+                  className={`sm:col-span-4 ${inputClass}`}
                 />
               </div>
               <div className="mt-2 flex justify-end">
                 <button
                   type="button"
                   onClick={() => void draftMemory()}
-                  className="inline-flex items-center gap-1 rounded-lg bg-violet-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-violet-500"
+                  className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
                 >
                   <Plus className="h-3.5 w-3.5" />
-                  Draft for Review
+                  {t('hubPages.codeGraph.draftButton')}
                 </button>
               </div>
             </div>
@@ -405,8 +392,8 @@ export function CodeGraph({ active = true }: { active?: boolean }) {
                   onClick={() => setMemFilter(st)}
                   className={`rounded-md px-2.5 py-1 text-xs capitalize ${
                     memFilter === st
-                      ? 'bg-violet-100 font-medium text-violet-800 dark:bg-violet-900/40 dark:text-violet-200'
-                      : 'text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800'
+                      ? 'bg-[var(--app-accent-soft)] font-medium text-[var(--app-accent)]'
+                      : 'text-[var(--app-secondary)] hover:bg-[var(--app-hover)]'
                   }`}
                 >
                   {st}
@@ -417,7 +404,7 @@ export function CodeGraph({ active = true }: { active?: boolean }) {
               {memories.map((m) => (
                 <div
                   key={m.id}
-                  className="rounded-xl border border-gray-200 bg-white p-3.5 dark:border-gray-800 dark:bg-gray-900"
+                  className="rounded-xl border border-[var(--app-stroke)] bg-[var(--app-surface)] p-3.5"
                 >
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="min-w-0">
@@ -425,9 +412,9 @@ export function CodeGraph({ active = true }: { active?: boolean }) {
                         <span className={`rounded px-1.5 py-0.5 text-[10px] font-medium uppercase ${statusPill(m.status)}`}>
                           {m.status}
                         </span>
-                        <h3 className="text-sm font-semibold text-gray-900 dark:text-gray-100">{m.title}</h3>
+                        <h3 className="text-sm font-semibold text-[var(--app-text)]">{m.title}</h3>
                       </div>
-                      <p className="mt-0.5 font-mono text-[10px] text-gray-500">
+                      <p className="mt-0.5 font-mono text-[10px] text-[var(--app-secondary)]">
                         {m.file_path}:{m.line}{m.symbol ? ` · ${m.symbol}` : ''} · hash {m.anchor_hash.slice(0, 8)}
                       </p>
                     </div>
@@ -437,18 +424,18 @@ export function CodeGraph({ active = true }: { active?: boolean }) {
                           <button
                             type="button"
                             onClick={() => void review(m.id, 'approve')}
-                            className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2 py-1 text-[11px] text-white hover:bg-emerald-500"
+                            className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-emerald-500"
                           >
                             <Check className="h-3 w-3" />
-                            Approve
+                            {t('hubPages.codeGraph.approve')}
                           </button>
                           <button
                             type="button"
                             onClick={() => void review(m.id, 'reject')}
-                            className="inline-flex items-center gap-1 rounded border border-gray-300 px-2 py-1 text-[11px] text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:text-gray-200"
+                            className="inline-flex items-center gap-1 rounded border border-[var(--app-stroke)] bg-[var(--app-surface)] px-2 py-1 text-[11px] font-medium text-[var(--app-text)] hover:bg-[var(--app-hover)]"
                           >
                             <X className="h-3 w-3" />
-                            Reject
+                            {t('hubPages.codeGraph.reject')}
                           </button>
                         </>
                       )}
@@ -456,17 +443,17 @@ export function CodeGraph({ active = true }: { active?: boolean }) {
                         <button
                           type="button"
                           onClick={() => void review(m.id, 'revalidate')}
-                          className="inline-flex items-center gap-1 rounded bg-amber-600 px-2 py-1 text-[11px] text-white hover:bg-amber-500"
+                          className="inline-flex items-center gap-1 rounded bg-amber-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-amber-500"
                         >
                           <RefreshCw className="h-3 w-3" />
-                          Revalidate Hash
+                          {t('hubPages.codeGraph.revalidate')}
                         </button>
                       )}
                     </div>
                   </div>
-                  <p className="mt-2 text-xs text-gray-700 dark:text-gray-300">{m.content}</p>
+                  <p className="mt-2 text-xs text-[var(--app-text)]">{m.content}</p>
                   {m.stale_reason && (
-                    <p className="mt-1.5 rounded bg-amber-50 px-2 py-1 text-[11px] text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
+                    <p className="mt-1.5 rounded bg-amber-500/10 px-2 py-1 text-[11px] text-amber-700 dark:text-amber-300">
                       {m.stale_reason}
                     </p>
                   )}

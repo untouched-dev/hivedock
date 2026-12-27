@@ -2,20 +2,55 @@ import { useTranslation } from 'react-i18next'
 import { ArrowRight, Check, Languages } from 'lucide-react'
 import { LANGUAGES, getLanguage, setLanguage, type LangCode } from '../../i18n'
 
-// 选择之前界面语言还没定：标题和卡片说明始终用各自的母语书写，不随当前语言翻译。
-const CAPTIONS: Record<LangCode, string> = { zh: '使用简体中文界面', en: 'Use the interface in English' }
-const HTML_LANG: Record<LangCode, string> = { zh: 'zh-CN', en: 'en' }
+// Each language caption stays written in its own native language before selection.
+const CAPTIONS: Record<LangCode, string> = {
+  id: 'Gunakan antarmuka dalam Bahasa Indonesia',
+  de: 'Oberfläche auf Deutsch verwenden',
+  en: 'Use the interface in English',
+  'es-ES': 'Usar la interfaz en español',
+  fr: 'Utiliser l’interface en français',
+  it: 'Usa l’interfaccia in italiano',
+  'pt-BR': 'Usar a interface em português (Brasil)',
+  tr: 'Arayüzü Türkçe kullan',
+  ru: 'Использовать интерфейс на русском',
+  uk: 'Використовувати інтерфейс українською',
+  ar: 'استخدام الواجهة باللغة العربية',
+  fa: 'استفاده از رابط کاربری به زبان فارسی',
+  'zh-CN': '使用简体中文界面',
+  'zh-TW': '使用繁體中文介面',
+  ko: '한국어 인터페이스 사용',
+}
 
-/** 首次启动的第一步：先选语言，选中即刻生效（不必等到点「继续」），后面的步骤直接用新语言显示。 */
+const HTML_LANG: Record<LangCode, string> = {
+  id: 'id',
+  de: 'de',
+  en: 'en',
+  'es-ES': 'es-ES',
+  fr: 'fr',
+  it: 'it',
+  'pt-BR': 'pt-BR',
+  tr: 'tr',
+  ru: 'ru',
+  uk: 'uk',
+  ar: 'ar',
+  fa: 'fa',
+  'zh-CN': 'zh-CN',
+  'zh-TW': 'zh-TW',
+  ko: 'ko',
+}
+
+/** First-run step 1: pick a language; applies immediately for all following steps. */
 export function StepLanguage({ onNext }: { onNext: () => void }) {
-  const { t } = useTranslation() // 订阅语言变化：选择后本页文字立刻重渲染
+  const { t } = useTranslation()
   const current = getLanguage()
   return (
     <div>
       <div className="mb-4 inline-flex rounded-lg bg-blue-50 p-3 text-blue-600 dark:bg-blue-500/15 dark:text-blue-400"><Languages size={26} aria-hidden="true" /></div>
-      <h2 className="text-xl font-semibold text-gray-900 dark:text-gray-100"><span lang="zh-CN">选择语言</span> · <span lang="en">Choose your language</span></h2>
+      <h2 className="text-xl font-semibold text-gray-900 dark:text-gray-100">
+        <span lang="de">Sprache wählen</span> · <span lang="en">Choose your language</span> · <span lang="zh-CN">选择语言</span>
+      </h2>
       <p className="mt-2 text-sm leading-6 text-gray-600 dark:text-gray-300">{t('onboarding.language.hint')}</p>
-      <div role="radiogroup" aria-label="选择语言 / Choose your language" className="mt-5 grid gap-3 sm:grid-cols-2">
+      <div role="radiogroup" aria-label="Sprache wählen / Choose your language / 选择语言" className="mt-5 grid max-h-72 gap-3 overflow-y-auto pr-1 sm:grid-cols-2">
         {LANGUAGES.map(({ code, label }) => (
           <label key={code} className="relative flex cursor-pointer items-center gap-3 rounded-xl border border-gray-200 p-4 transition-colors hover:bg-gray-50 has-[:checked]:border-blue-500 has-[:checked]:bg-blue-50 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-blue-500 dark:border-gray-700 dark:hover:bg-gray-800 dark:has-[:checked]:bg-blue-500/10">
             <input type="radio" name="onboarding-language" value={code} checked={current === code} onChange={() => setLanguage(code)} className="sr-only" />
