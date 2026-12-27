@@ -191,18 +191,12 @@ mod imp {
 
 #[cfg(not(windows))]
 pub use imp::{delete, list, set};
-
-#[tauri::command]
 pub fn env_vars_list(scope: String) -> Result<Vec<EnvVar>, String> {
     list(&scope)
 }
-
-#[tauri::command]
 pub fn env_var_set(scope: String, name: String, value: String) -> Result<(), String> {
     set(&scope, &name, &value)
 }
-
-#[tauri::command]
 pub fn env_var_delete(scope: String, name: String) -> Result<(), String> {
     delete(&scope, &name)
 }

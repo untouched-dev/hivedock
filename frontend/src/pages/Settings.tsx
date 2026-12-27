@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next'
-import { invoke } from '@tauri-apps/api/core'
-import { save, open } from '@tauri-apps/plugin-dialog'
+import { invoke } from '../lib/webBridge'
+import { save, open } from '../lib/webDialog'
 import { Download, Upload, Loader2, CheckCircle2, AlertCircle, AlertTriangle, MinusCircle, Info, DatabaseBackup, Cloud, Timer, PanelBottomClose, Search, Globe, Palette } from 'lucide-react'
 import { useState, useCallback, useEffect, type ReactNode } from 'react'
 import { ThemeSettings } from '../components/ThemeSettings'

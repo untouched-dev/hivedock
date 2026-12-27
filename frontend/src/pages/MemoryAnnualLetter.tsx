@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { invoke } from '@tauri-apps/api/core'
+import { invoke } from '../lib/webBridge'
 import { Brain, Loader2, Mail, Plug, RefreshCw, Settings2, Sparkles, X } from 'lucide-react'
 import logoUrl from '../assets/logo.png'
 import { ErrorRecovery } from '../components/ErrorRecovery'

@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { invoke } from '@tauri-apps/api/core'
-import { listen } from '@tauri-apps/api/event'
+import { invoke, listen } from './lib/webBridge'
+import { ServerFilePickerHost } from './components/ServerFilePickerModal'
 import { LanguageSwitcher } from './components/LanguageSwitcher'
 import { MemoryCenter } from './pages/MemoryCenter'
 import {
-  PortManager, NetworkManager, EnvManager, Settings, SkillLibrary, PublishedSkills,
+  PortManager, NetworkManager, EnvManager, Settings, SkillLibrary, PublishedSkills, SkillCorpus,
   McpLibrary, UsageAnalytics, PendingMemories, OrganizedConversations,
   MemoryInjection, MemoryCapture, MemoryBrainGraph, MemoryDreaming, MemoryAnnualLetter, HivePlaza, PageLoadBoundary,
   useLikelyPagePreload,
@@ -34,11 +34,11 @@ import type { AnnualLetterFinished, AnnualLetterProgress } from './types/annualL
 import { afterNextPaint, recordStartupPhase } from './lib/startupPerformance'
 import { migrateUsagePricingOnStartup } from './lib/usagePricing'
 
-type NavPage = 'ports' | 'network' | 'env-vars' | 'settings' | 'settings-general' | 'settings-llm' | 'settings-memory' | 'settings-cloud' | 'memory' | 'memory-graph' | 'skills' | 'published-skills' | 'mcp-library' | 'mcp-tools' | 'mcp-calls' | 'mcp-errors' | 'plaza' | 'usage' | 'pending-memories' | 'organized-conversations' | 'memory-dreaming' | 'memory-letter' | 'memory-capture' | 'memory-injection'
+type NavPage = 'ports' | 'network' | 'env-vars' | 'settings' | 'settings-general' | 'settings-llm' | 'settings-memory' | 'settings-cloud' | 'memory' | 'memory-graph' | 'skills' | 'published-skills' | 'skill-corpus' | 'mcp-library' | 'mcp-tools' | 'mcp-calls' | 'mcp-errors' | 'plaza' | 'usage' | 'pending-memories' | 'organized-conversations' | 'memory-dreaming' | 'memory-letter' | 'memory-capture' | 'memory-injection'
 
 const MEMORY_PAGES = ['memory', 'memory-graph', 'memory-capture', 'memory-injection', 'pending-memories', 'organized-conversations', 'memory-dreaming', 'memory-letter'] as const
 // Skill 库两页同样「访问过即保持挂载」：重进保留筛选/勾选状态，也免去整树重挂载。
-const SKILL_PAGES = ['skills', 'published-skills'] as const
+const SKILL_PAGES = ['skills', 'published-skills', 'skill-corpus'] as const
 const MCP_PAGES = ['mcp-library', 'mcp-tools', 'mcp-calls', 'mcp-errors'] as const
 const TOOL_PAGES = ['ports', 'network', 'env-vars'] as const
 const SETTINGS_PAGES = ['settings-general', 'settings-llm', 'settings-memory', 'settings-cloud'] as const
@@ -197,6 +197,7 @@ export default function App() {
   const openMemoryCapture = useCallback(() => setPage('memory-capture'), [])
   const openSkills = useCallback(() => setPage('skills'), [])
   const openPublishedSkills = useCallback(() => setPage('published-skills'), [])
+  const openSkillCorpus = useCallback(() => setPage('skill-corpus'), [])
   const openSettingsGeneral = useCallback(() => setPage('settings-general'), [])
   const openSettingsLlm = useCallback(() => setPage('settings-llm'), [])
   const openSettingsMemory = useCallback(() => setPage('settings-memory'), [])
@@ -242,7 +243,7 @@ export default function App() {
 
   const navigationFamilies: Array<{ group: string; icon: ReactNode; pages: Array<[NavPage, string]> }> = [
     { group: t('nav.memory'), icon: <Brain size={17} />, pages: [['memory', 'nav.memoryOverview'], ['memory-graph', 'nav.memoryGraph'], ['memory-capture', 'nav.memoryCapture'], ['memory-injection', 'nav.memoryInjection'], ['pending-memories', 'nav.memoryPending'], ['organized-conversations', 'nav.memoryOrganized'], ['memory-dreaming', 'nav.memoryDreaming'], ['memory-letter', 'nav.memoryLetter']] },
-    { group: t('nav.skills'), icon: <BookOpenText size={17} />, pages: [['skills', 'nav.skillsLocal'], ['published-skills', 'nav.skillsPublished']] },
+    { group: t('nav.skills'), icon: <BookOpenText size={17} />, pages: [['skills', 'nav.skillsLocal'], ['published-skills', 'nav.skillsPublished'], ['skill-corpus', 'nav.skillsCorpus']] },
     { group: t('nav.mcpLibrary'), icon: <Plug size={17} />, pages: [['mcp-library', 'nav.mcpServices'], ['mcp-tools', 'nav.mcpTools'], ['mcp-calls', 'nav.mcpCalls'], ['mcp-errors', 'nav.mcpErrors']] },
     { group: t('nav.plaza'), icon: <Hexagon size={17} />, pages: [['plaza', 'nav.plaza']] },
     { group: t('nav.usage'), icon: <BarChart3 size={17} />, pages: [['usage', 'nav.usage']] },
@@ -314,6 +315,7 @@ export default function App() {
             {([
               { id: 'skills' as NavPage, label: t('nav.skillsLocal'), onClick: openSkills },
               { id: 'published-skills' as NavPage, label: t('nav.skillsPublished'), onClick: openPublishedSkills },
+              { id: 'skill-corpus' as NavPage, label: t('nav.skillsCorpus'), onClick: openSkillCorpus },
             ]).map(sub => (
               <SidebarNavItem
                 key={sub.id}
@@ -496,6 +498,13 @@ export default function App() {
             </PageLoadBoundary>
           </div>
         )}
+        {keptNow.has('skill-corpus') && (
+          <div className={`flex flex-1 flex-col overflow-hidden ${page === 'skill-corpus' ? '' : 'hidden'}`}>
+            <PageLoadBoundary>
+              <SkillCorpus active={page === 'skill-corpus' && documentVisible} />
+            </PageLoadBoundary>
+          </div>
+        )}
         {keptNow.has('mcp-library') && (
           <div className={`flex flex-1 flex-col overflow-hidden ${MCP_PAGES.includes(page as typeof MCP_PAGES[number]) ? '' : 'hidden'}`}>
             <PageLoadBoundary>
@@ -549,6 +558,7 @@ export default function App() {
       <AnnualLetterFloatingNotice onOpenLetterPage={openMemoryLetter} isOnLetterPage={page === 'memory-letter'} />
       <AnnualLetterReadModal />
       <AnnualLetterShareModal />
+      <ServerFilePickerHost />
     </div>
     </RecoveryNavigationContext.Provider>
   )

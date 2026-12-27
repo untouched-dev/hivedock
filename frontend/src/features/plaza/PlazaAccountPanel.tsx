@@ -1,5 +1,5 @@
 import { useId, useState, type FormEvent } from 'react'
-import { invoke } from '@tauri-apps/api/core'
+import { invoke } from '../../lib/webBridge'
 import { useTranslation } from 'react-i18next'
 import { Eye, EyeOff, ExternalLink, Hexagon, Loader2, LogOut, UserRound } from 'lucide-react'
 import type { HivePlazaAccount } from '../../types/plaza'

@@ -771,15 +771,11 @@ fn with_bridge_operation(
 }
 
 // ── Tauri 命令 ────────────────────────────────────────────────────────────────
-
-#[tauri::command]
 pub fn dsh_bridge_status() -> DshBridgeStatus {
     status()
 }
-
-#[tauri::command]
-pub async fn dsh_bridge_set(app: tauri::AppHandle, enabled: bool) -> Result<DshBridgeStatus, String> {
-    let status = tauri::async_runtime::spawn_blocking(move || {
+pub async fn dsh_bridge_set(app: crate::web_runtime::AppHandle, enabled: bool) -> Result<DshBridgeStatus, String> {
+    let status = crate::web_runtime::async_runtime::spawn_blocking(move || {
         with_bridge_operation(if enabled { install_impl } else { uninstall_impl })
     })
     .await
@@ -789,10 +785,8 @@ pub async fn dsh_bridge_set(app: tauri::AppHandle, enabled: bool) -> Result<DshB
     }
     Ok(status)
 }
-
-#[tauri::command]
 pub async fn dsh_bridge_features(features: DshBridgeFeatures) -> Result<DshBridgeStatus, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::web_runtime::async_runtime::spawn_blocking(move || {
         with_bridge_operation(|dir, patch| write_features(dir, patch, features))
     })
     .await

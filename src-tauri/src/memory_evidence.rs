@@ -329,9 +329,8 @@ impl Drop for Registration {
         }
     }
 }
-#[tauri::command]
 pub(crate) async fn memory_evidence_read(
-    telemetry: tauri::State<'_, TelemetryStore>, arguments: Value, request_id: Option<String>,
+    telemetry: crate::web_runtime::State<'_, TelemetryStore>, arguments: Value, request_id: Option<String>,
 ) -> Result<EvidenceResponse, String> {
     let request: EvidenceRequest = serde_json::from_value(arguments).map_err(|_| "invalid_request".to_string())?;
     let id = request_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
@@ -346,10 +345,9 @@ pub(crate) async fn memory_evidence_read(
     }
     let _registration = Registration(id.clone());
     let store = telemetry.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || read_request(&store, &request, &budget, id)).await
+    crate::web_runtime::async_runtime::spawn_blocking(move || read_request(&store, &request, &budget, id)).await
         .map_err(|_| "unavailable".to_string())
 }
-#[tauri::command]
 pub(crate) fn memory_evidence_cancel(request_id: String) -> bool {
     if uuid::Uuid::parse_str(&request_id).is_err() { return false; }
     let Ok(mut active) = active().lock() else { return false };

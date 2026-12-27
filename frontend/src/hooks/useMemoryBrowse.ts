@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useSyncExternalStore } from 'react'
-import { invoke } from '@tauri-apps/api/core'
+import { invoke } from '../lib/webBridge'
 import { createBrowseSection, createMemoryBrowseInventory, type MemoryBrowsePage, type MemoryBrowseRows } from '../lib/memoryBrowseInventory'
 import { recordStartupPhase, timeStartupPhase } from '../lib/startupPerformance'
 import type { LocalMemoryStats, MemoryDomainItem, MemoryImportance, MemoryItem } from '../types/memory'

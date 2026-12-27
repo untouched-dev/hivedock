@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use sysinfo::Networks;
-use tauri::Emitter;
+use crate::web_runtime::Emitter;
 
 /// 距上次采样超过该阈值（页面隐藏后恢复的第一轮）时返回 0 速率，
 /// 避免把长时间间隔平均出来的假速率当成实时速度展示。
@@ -87,7 +87,6 @@ fn is_loopback_interface(name: &str) -> bool {
 }
 
 /// 列出本机网卡接口：名称、MAC、MTU 与 IPv4/IPv6 地址（CIDR 形式）。
-#[tauri::command]
 pub fn network_interfaces() -> Result<Vec<NetworkInterface>, String> {
     let networks = Networks::new_with_refreshed_list();
     let mut list: Vec<NetworkInterface> = networks
@@ -133,7 +132,6 @@ pub fn network_interfaces() -> Result<Vec<NetworkInterface>, String> {
 
 /// 实时吞吐快照。第一次调用只建立基线（速率为 0），
 /// 之后每次调用返回距上次的增量速率与累计流量。
-#[tauri::command]
 pub fn network_throughput() -> Result<ThroughputSnapshot, String> {
     let mut guard = SAMPLER.lock().map_err(|_| "network sampler poisoned")?;
     let now = Instant::now();
@@ -210,7 +208,6 @@ const IPV6_SERVICES: &[&str] = &["https://6.ipw.cn", "https://api6.ipify.org"];
 /// 公网出口 IP：直连（显式绕过代理）与经系统代理两个视角并发探测。
 /// 用户开着代理时，网站看到的往往是代理出口 IP 而非宽带出口 IP，
 /// 两者都展示才能完整描述当前网络。
-#[tauri::command]
 pub async fn network_public_ip() -> Result<PublicIp, String> {
     // 直连视角必须显式绕开代理，否则拿到的是代理出口而非本机网络。
     let direct = reqwest::Client::builder()
@@ -350,8 +347,7 @@ struct SpeedTestProgress {
 /// 带宽测速：一次调用自动依次测「直连 → 代理」两组，
 /// 每组内部走 延迟 → 下行 → 上行，进度通过 `network-speed-progress`
 /// 事件实时上报（mode 字段区分归属链路）。仅手动触发，从不自动运行。
-#[tauri::command]
-pub async fn network_speed_test(app: tauri::AppHandle) -> Result<SpeedTestResult, String> {
+pub async fn network_speed_test(app: crate::web_runtime::AppHandle) -> Result<SpeedTestResult, String> {
     if SPEED_TEST_RUNNING.swap(true, Ordering::SeqCst) {
         return Err("speed test already running".to_string());
     }
@@ -360,7 +356,7 @@ pub async fn network_speed_test(app: tauri::AppHandle) -> Result<SpeedTestResult
     outcome
 }
 
-async fn run_combined_speed_test(app: &tauri::AppHandle) -> Result<SpeedTestResult, String> {
+async fn run_combined_speed_test(app: &crate::web_runtime::AppHandle) -> Result<SpeedTestResult, String> {
     // 直连组占进度前半段（0 → 0.5）。
     let direct = match direct_speed_client() {
         Ok(client) => run_mode_test(app, "direct", client, 0.0).await,
@@ -388,7 +384,7 @@ async fn run_combined_speed_test(app: &tauri::AppHandle) -> Result<SpeedTestResu
 /// 单组测速：延迟 → 下行 → 上行。`progress_base` 是该组在总进度中的
 /// 起点（直连 0.0，代理 0.5），组内再按 5% 延迟 / 60% 下行 / 35% 上行细分。
 async fn run_mode_test(
-    app: &tauri::AppHandle,
+    app: &crate::web_runtime::AppHandle,
     mode: &'static str,
     client: reqwest::Client,
     progress_base: f64,
@@ -416,7 +412,7 @@ async fn run_mode_test(
 }
 
 fn emit_progress(
-    app: &tauri::AppHandle,
+    app: &crate::web_runtime::AppHandle,
     mode: &'static str,
     phase: &'static str,
     current_bps: f64,
@@ -556,7 +552,7 @@ async fn pick_download_url(client: &reqwest::Client) -> Option<String> {
 /// 下行带宽：多条连接并行流式下载直到时限，按累计字节/真实耗时计算。
 /// `progress_from`/`progress_to` 是本阶段在总进度里的区间，随模式（直连/代理）平移。
 async fn measure_download(
-    app: &tauri::AppHandle,
+    app: &crate::web_runtime::AppHandle,
     client: &reqwest::Client,
     mode: &'static str,
     progress_from: f64,
@@ -634,7 +630,7 @@ async fn measure_download(
 /// 不可达时返回 None，前端显示「不可测」而不是给一个假数字。
 /// `progress_from`/`progress_to` 是本阶段在总进度里的区间，随模式（直连/代理）平移。
 async fn measure_upload(
-    app: &tauri::AppHandle,
+    app: &crate::web_runtime::AppHandle,
     client: &reqwest::Client,
     mode: &'static str,
     progress_from: f64,

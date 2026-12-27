@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { listen } from '@tauri-apps/api/event'
+import { listen } from '../lib/webBridge'
 import { useTranslation } from 'react-i18next'
 import { AlertCircle, Check, Copy, Loader2, Plug, RefreshCw, Settings2 } from 'lucide-react'
 import {

@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use tauri::Emitter;
+use crate::web_runtime::Emitter;
 
 static SHARED: OnceLock<Arc<TelemetryStore>> = OnceLock::new();
 
@@ -1466,12 +1466,11 @@ fn extract_usage(payload: &Value) -> (&'static str, i64, i64, i64) {
 /// Hash relay identifiers so client-supplied keys and connection ids are not
 /// persisted. A call key is `session-id:sequence`; its session portion is
 /// hashed separately to group observations without exposing a raw id.
-#[tauri::command]
 pub async fn telemetry_summary(
-    state: tauri::State<'_, TelemetryStore>,
+    state: crate::web_runtime::State<'_, TelemetryStore>,
 ) -> Result<TelemetrySummary, String> {
     let store = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || store.summary())
+    crate::web_runtime::async_runtime::spawn_blocking(move || store.summary())
         .await.map_err(|error| error.to_string())?
 }
 
@@ -1508,7 +1507,7 @@ pub(crate) fn scan_local_ledger_once(store: &TelemetryStore) -> Result<LocalLedg
 
 /// Trigger an immediate, coalesced background scan of local Agent transcripts
 /// into the conversation ledger and Token usage projections.
-pub(crate) fn trigger_local_ledger_scan(app: tauri::AppHandle) {
+pub(crate) fn trigger_local_ledger_scan(app: crate::web_runtime::AppHandle) {
     if LOCAL_LEDGER_SCAN_RUNNING
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
         .is_err()
@@ -1516,7 +1515,7 @@ pub(crate) fn trigger_local_ledger_scan(app: tauri::AppHandle) {
         LOCAL_LEDGER_SCAN_RERUN.store(true, Ordering::Release);
         return;
     }
-    tauri::async_runtime::spawn(async move {
+    crate::web_runtime::async_runtime::spawn(async move {
         let _guard = LocalScanGuard;
         loop {
             LOCAL_LEDGER_SCAN_RERUN.store(false, Ordering::Release);
@@ -1525,7 +1524,7 @@ pub(crate) fn trigger_local_ledger_scan(app: tauri::AppHandle) {
             };
             let handle = app.clone();
             let store_conv = store.clone();
-            let _ = tauri::async_runtime::spawn_blocking(move || {
+            let _ = crate::web_runtime::async_runtime::spawn_blocking(move || {
                 if let Err(error) = crate::memory_ingest::backfill_conversations_with_store(&store_conv, true) {
                     eprintln!("[memory-ingest] immediate local ledger scan failed: {error}");
                 }
@@ -1533,7 +1532,7 @@ pub(crate) fn trigger_local_ledger_scan(app: tauri::AppHandle) {
             .await;
             let _ = handle.emit("telemetry-updated", ());
 
-            let _ = tauri::async_runtime::spawn_blocking(move || {
+            let _ = crate::web_runtime::async_runtime::spawn_blocking(move || {
                 let mut usage = 0i64;
                 if store.reconcile_transcript_usage(true, &mut usage).is_err() {
                     eprintln!("[usage] immediate local ledger scan failed after {usage} committed sessions");
@@ -1550,28 +1549,24 @@ pub(crate) fn trigger_local_ledger_scan(app: tauri::AppHandle) {
         }
     });
 }
-
-#[tauri::command]
 pub async fn telemetry_scan_local_ledger(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, TelemetryStore>,
+    app: crate::web_runtime::AppHandle,
+    state: crate::web_runtime::State<'_, TelemetryStore>,
 ) -> Result<LocalLedgerScanResult, String> {
     let store = state.inner().clone();
-    let result = tauri::async_runtime::spawn_blocking(move || scan_local_ledger_once(&store))
+    let result = crate::web_runtime::async_runtime::spawn_blocking(move || scan_local_ledger_once(&store))
         .await
         .map_err(|error| error.to_string())?;
     let _ = app.emit("telemetry-updated", ());
     let _ = app.emit("memory-vault-updated", ());
     result
 }
-
-#[tauri::command]
 pub async fn telemetry_refresh_usage(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, TelemetryStore>,
+    app: crate::web_runtime::AppHandle,
+    state: crate::web_runtime::State<'_, TelemetryStore>,
 ) -> Result<TelemetryUsageRefresh, String> {
     let store = state.inner().clone();
-    let result = tauri::async_runtime::spawn_blocking(move || store.refresh_transcript_usage_with_inventory(true))
+    let result = crate::web_runtime::async_runtime::spawn_blocking(move || store.refresh_transcript_usage_with_inventory(true))
         .await.map_err(|error| error.to_string())?;
     // Notify open dashboards even when the scan reports failures: the
     // ledger may still have been partially refreshed.
@@ -1583,8 +1578,8 @@ pub async fn telemetry_refresh_usage(
 /// 会重新解析）。启动时 lib.rs 已同步跑过一次，这里首次延迟一个周期，
 /// 之后每当有会话更新就广播 telemetry-updated，让已打开的使用统计页
 /// 自动补上新数据，而不需要用户手动点「重新扫描」。
-pub fn start_usage_refresh_scheduler(app: tauri::AppHandle) {
-    tauri::async_runtime::spawn(async move {
+pub fn start_usage_refresh_scheduler(app: crate::web_runtime::AppHandle) {
+    crate::web_runtime::async_runtime::spawn(async move {
         // Start the interval after the startup scan finishes, including its
         // failure path, so a slow first scan cannot overlap this scheduler.
         crate::startup::wait_for_initial_usage_ready().await;
@@ -1594,7 +1589,7 @@ pub fn start_usage_refresh_scheduler(app: tauri::AppHandle) {
                 continue;
             };
             let handle = app.clone();
-            let refreshed = tauri::async_runtime::spawn_blocking(move || {
+            let refreshed = crate::web_runtime::async_runtime::spawn_blocking(move || {
                 // Both consumers reuse the same incremental metadata inventory;
                 // non-Hook agents also continue staging conversations while open.
                 let conversations = crate::memory_ingest::backfill_conversations_impl()
@@ -1618,37 +1613,29 @@ pub fn start_usage_refresh_scheduler(app: tauri::AppHandle) {
         }
     });
 }
-
-#[tauri::command]
 pub async fn telemetry_live_status(
-    state: tauri::State<'_, TelemetryStore>,
+    state: crate::web_runtime::State<'_, TelemetryStore>,
 ) -> Result<TelemetryLiveStatus, String> {
     let store = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || store.live_status())
+    crate::web_runtime::async_runtime::spawn_blocking(move || store.live_status())
         .await.map_err(|error| error.to_string())?
 }
-
-#[tauri::command]
 pub async fn telemetry_recent_events(
-    state: tauri::State<'_, TelemetryStore>,
+    state: crate::web_runtime::State<'_, TelemetryStore>,
     limit: Option<u32>,
 ) -> Result<Vec<TelemetryEvent>, String> {
     state.recent_events(limit.unwrap_or(50))
 }
-
-#[tauri::command]
 pub async fn telemetry_usage_records(
-    state: tauri::State<'_, TelemetryStore>,
+    state: crate::web_runtime::State<'_, TelemetryStore>,
     limit: Option<u32>,
 ) -> Result<Vec<TelemetryUsageRecord>, String> {
     let store = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || store.usage_records(limit.unwrap_or(200)))
+    crate::web_runtime::async_runtime::spawn_blocking(move || store.usage_records(limit.unwrap_or(200)))
         .await.map_err(|error| error.to_string())?
 }
-
-#[tauri::command]
 pub async fn telemetry_usage_analytics(
-    state: tauri::State<'_, TelemetryStore>,
+    state: crate::web_runtime::State<'_, TelemetryStore>,
     start_at: Option<String>,
     end_at: Option<String>,
     source: Option<String>,
@@ -1657,7 +1644,7 @@ pub async fn telemetry_usage_analytics(
     record_limit: Option<u32>,
 ) -> Result<TelemetryUsageAnalytics, String> {
     let store = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || store.usage_analytics(
+    crate::web_runtime::async_runtime::spawn_blocking(move || store.usage_analytics(
         start_at.as_deref(),
         end_at.as_deref(),
         source.as_deref().filter(|value| !value.trim().is_empty() && *value != "all"),
@@ -1666,56 +1653,46 @@ pub async fn telemetry_usage_analytics(
         record_limit.unwrap_or(500),
     )).await.map_err(|error| error.to_string())?
 }
-
-#[tauri::command]
 pub async fn telemetry_usage_calendar(
-    state: tauri::State<'_, TelemetryStore>,
+    state: crate::web_runtime::State<'_, TelemetryStore>,
     start_at: Option<String>,
     end_at: Option<String>,
     source: Option<String>,
     model: Option<String>,
 ) -> Result<Vec<TelemetryUsageBucket>, String> {
     let store = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || store.usage_calendar(
+    crate::web_runtime::async_runtime::spawn_blocking(move || store.usage_calendar(
         start_at.as_deref(), end_at.as_deref(),
         source.as_deref().filter(|value| !value.trim().is_empty() && *value != "all"),
         model.as_deref().map(str::trim).filter(|value| !value.is_empty()),
     )).await.map_err(|error| error.to_string())?
 }
-
-#[tauri::command]
 pub async fn memory_mcp_access_logs(
-    state: tauri::State<'_, TelemetryStore>,
+    state: crate::web_runtime::State<'_, TelemetryStore>,
     limit: Option<u32>,
     kind: Option<String>,
 ) -> Result<Vec<McpAccessLog>, String> {
     let store = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || store.memory_activity_logs(limit.unwrap_or(30), kind.as_deref()))
+    crate::web_runtime::async_runtime::spawn_blocking(move || store.memory_activity_logs(limit.unwrap_or(30), kind.as_deref()))
         .await.map_err(|error| error.to_string())?
 }
-
-#[tauri::command]
 pub async fn telemetry_refresh_mcp_calls(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, TelemetryStore>,
+    app: crate::web_runtime::AppHandle,
+    state: crate::web_runtime::State<'_, TelemetryStore>,
 ) -> Result<McpCallRefresh, String> {
     let store = state.inner().clone();
-    let result = tauri::async_runtime::spawn_blocking(move || store.refresh_mcp_calls())
+    let result = crate::web_runtime::async_runtime::spawn_blocking(move || store.refresh_mcp_calls())
         .await.map_err(|error| error.to_string())?;
     let _ = app.emit("telemetry-updated", ());
     result
 }
-
-#[tauri::command]
-pub async fn telemetry_mcp_dashboard(state: tauri::State<'_, TelemetryStore>) -> Result<McpDashboardStats, String> {
+pub async fn telemetry_mcp_dashboard(state: crate::web_runtime::State<'_, TelemetryStore>) -> Result<McpDashboardStats, String> {
     let store = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || store.mcp_dashboard_stats())
+    crate::web_runtime::async_runtime::spawn_blocking(move || store.mcp_dashboard_stats())
         .await.map_err(|error| error.to_string())?
 }
-
-#[tauri::command]
 pub async fn telemetry_mcp_stats(
-    state: tauri::State<'_, TelemetryStore>,
+    state: crate::web_runtime::State<'_, TelemetryStore>,
     start_at: Option<String>,
     end_at: Option<String>,
     source: Option<String>,
@@ -1724,14 +1701,12 @@ pub async fn telemetry_mcp_stats(
     recent_limit: Option<u32>,
 ) -> Result<McpCallStats, String> {
     let store = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::web_runtime::async_runtime::spawn_blocking(move || {
         store.mcp_call_stats(start_at.as_deref(), end_at.as_deref(), source.as_deref(), server.as_deref(), tool.as_deref(), recent_limit.unwrap_or(50))
     }).await.map_err(|error| error.to_string())?
 }
-
-#[tauri::command]
 pub async fn telemetry_mcp_failed_calls(
-    state: tauri::State<'_, TelemetryStore>,
+    state: crate::web_runtime::State<'_, TelemetryStore>,
     offset: Option<u32>,
     limit: Option<u32>,
     server: Option<String>,
@@ -1744,19 +1719,17 @@ pub async fn telemetry_mcp_failed_calls(
     before_id: Option<i64>,
 ) -> Result<McpFailedCallPage, String> {
     let store = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::web_runtime::async_runtime::spawn_blocking(move || {
         store.mcp_failed_calls_scoped(offset.unwrap_or(0), limit.unwrap_or(25), server.as_deref(), origin.as_deref(),
             tool.as_deref(), start_at.as_deref(), end_at.as_deref(), snapshot_id, before_at.as_deref(), before_id)
     }).await.map_err(|error| error.to_string())?
 }
-
-#[tauri::command]
 pub async fn memory_injection_stats(
-    state: tauri::State<'_, TelemetryStore>,
+    state: crate::web_runtime::State<'_, TelemetryStore>,
     days: Option<u32>,
 ) -> Result<Vec<MemoryInjectionStats>, String> {
     let store = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || store.memory_injection_stats(days.unwrap_or(30)))
+    crate::web_runtime::async_runtime::spawn_blocking(move || store.memory_injection_stats(days.unwrap_or(30)))
         .await.map_err(|error| error.to_string())?
 }
 

@@ -188,10 +188,8 @@ fn read_report(id: &str) -> Result<EvaluationReport, String> {
     if is_active(&report.status) && !live { report.status = "failed".into(); }
     Ok(report)
 }
-
-#[tauri::command]
 pub(crate) async fn memory_retrieval_eval_datasets() -> Result<Vec<DatasetSummary>, String> {
-    tauri::async_runtime::spawn_blocking(|| {
+    crate::web_runtime::async_runtime::spawn_blocking(|| {
         let mut result = vec![dataset::summary(&dataset::builtin()?), dataset::summary(&dataset::builtin_evidence()?)];
         let directory = root()?.join("datasets");
         if directory.exists() {
@@ -208,10 +206,8 @@ pub(crate) async fn memory_retrieval_eval_datasets() -> Result<Vec<DatasetSummar
         Ok(result)
     }).await.map_err(|_| "dataset listing interrupted".to_string())?
 }
-
-#[tauri::command]
 pub(crate) async fn memory_retrieval_eval_import(path: String) -> Result<DatasetSummary, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::web_runtime::async_runtime::spawn_blocking(move || {
         let value = dataset::parse_and_validate(&read_text(Path::new(&path))?)?;
         if dataset::is_builtin(&value.dataset_id) { return Err("choose a new ID for the imported dataset".into()); }
         let directory = root()?.join("datasets");
@@ -226,14 +222,12 @@ pub(crate) async fn memory_retrieval_eval_import(path: String) -> Result<Dataset
         Ok(dataset::summary(&value))
     }).await.map_err(|_| "dataset import interrupted".to_string())?
 }
-
-#[tauri::command]
 pub(crate) async fn memory_retrieval_eval_plan(
-    telemetry: tauri::State<'_, TelemetryStore>, dataset_id: String, split: String,
+    telemetry: crate::web_runtime::State<'_, TelemetryStore>, dataset_id: String, split: String,
     mode: String, budget_ms: Option<u64>,
 ) -> Result<EvaluationPlan, String> {
     let store = telemetry.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::web_runtime::async_runtime::spawn_blocking(move || {
         if !matches!(split.as_str(), "development" | "holdout" | "all") || !matches!(mode.as_str(), "hybrid" | "keyword") {
             return Err("invalid evaluation split or mode".into());
         }
@@ -273,8 +267,6 @@ pub(crate) async fn memory_retrieval_eval_plan(
         Ok(public)
     }).await.map_err(|_| "evaluation planning interrupted".to_string())?
 }
-
-#[tauri::command]
 pub(crate) fn memory_retrieval_eval_start(plan_id: String, confirmed: bool) -> Result<RunStatus, String> {
     if !confirmed { return Err("explicit confirmation is required before model calls".into()); }
     let mut state = state().lock().map_err(|_| "evaluation service unavailable")?;
@@ -292,8 +284,8 @@ pub(crate) fn memory_retrieval_eval_start(plan_id: String, confirmed: bool) -> R
     state.last_run = Some(run_id.clone());
     drop(state);
     let monitor = job.clone();
-    tauri::async_runtime::spawn(async move {
-        let result = tauri::async_runtime::spawn_blocking(move || run(plan, &job)).await;
+    crate::web_runtime::async_runtime::spawn(async move {
+        let result = crate::web_runtime::async_runtime::spawn_blocking(move || run(plan, &job)).await;
         let error = match result { Ok(Ok(())) => None, Ok(Err(error)) => Some(error), Err(_) => Some("evaluation worker interrupted".into()) };
         if let Some(error) = error {
             if let Ok(mut status) = monitor.status.lock() { status.status = "failed".into(); status.error = Some(error); }
@@ -393,10 +385,8 @@ fn run(plan: PendingPlan, job: &Job) -> Result<(), String> {
     }
     Ok(())
 }
-
-#[tauri::command]
 pub(crate) async fn memory_retrieval_eval_status(run_id: Option<String>) -> Result<Option<RunStatus>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::web_runtime::async_runtime::spawn_blocking(move || {
         let requested = {
             let state = state().lock().map_err(|_| "evaluation status unavailable")?;
             let id = run_id.or_else(|| state.last_run.clone());
@@ -422,8 +412,6 @@ pub(crate) async fn memory_retrieval_eval_status(run_id: Option<String>) -> Resu
         }))
     }).await.map_err(|_| "evaluation status read interrupted".to_string())?
 }
-
-#[tauri::command]
 pub(crate) fn memory_retrieval_eval_cancel(run_id: String) -> Result<RunStatus, String> {
     let state = state().lock().map_err(|_| "evaluation service unavailable")?;
     let job = state.jobs.get(&run_id).ok_or("evaluation is no longer active")?;
@@ -433,16 +421,12 @@ pub(crate) fn memory_retrieval_eval_cancel(run_id: String) -> Result<RunStatus, 
     if is_active(&status.status) { status.status = "cancelling".into(); }
     Ok(status.clone())
 }
-
-#[tauri::command]
 pub(crate) async fn memory_retrieval_eval_report(run_id: String) -> Result<EvaluationReport, String> {
-    tauri::async_runtime::spawn_blocking(move || read_report(&run_id)).await
+    crate::web_runtime::async_runtime::spawn_blocking(move || read_report(&run_id)).await
         .map_err(|_| "evaluation report read interrupted".to_string())?
 }
-
-#[tauri::command]
 pub(crate) async fn memory_retrieval_eval_export(id: String, kind: String, path: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::web_runtime::async_runtime::spawn_blocking(move || {
         let content = match kind.as_str() {
             "dataset" => serde_json::to_string_pretty(&load_dataset(&id)?).map_err(|_| "dataset export failed")?,
             "json" => serde_json::to_string_pretty(&read_report(&id)?).map_err(|_| "report export failed")?,

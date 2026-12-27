@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{mpsc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use tauri::Emitter;
+use crate::web_runtime::Emitter;
 
 const CHECK_INTERVAL: Duration = Duration::from_secs(30);
 const INFO_TIMEOUT: Duration = Duration::from_secs(5);
@@ -152,17 +152,17 @@ fn refresh_once() -> Result<UpdateReport, String> {
     Ok(report)
 }
 
-pub(crate) fn start(app: tauri::AppHandle) {
+pub(crate) fn start(app: crate::web_runtime::AppHandle) {
     static STARTED: OnceLock<()> = OnceLock::new();
     if STARTED.set(()).is_err() { return; }
-    tauri::async_runtime::spawn(async move {
+    crate::web_runtime::async_runtime::spawn(async move {
         crate::startup::wait_for_frontend_ready().await;
         tokio::time::sleep(crate::startup::MAINTENANCE_GRACE).await;
         let mut timer = tokio::time::interval(CHECK_INTERVAL);
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             timer.tick().await;
-            let result = tauri::async_runtime::spawn_blocking(refresh_once).await;
+            let result = crate::web_runtime::async_runtime::spawn_blocking(refresh_once).await;
             let next = match result {
                 Ok(Ok(report)) => report,
                 Ok(Err(reason)) => UpdateReport { errors: BTreeMap::from([("*".into(), reason)]), ..Default::default() },

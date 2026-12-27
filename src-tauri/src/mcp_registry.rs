@@ -409,8 +409,6 @@ pub(crate) use observation::{
     prepare_memory_observation_install, publish_probe_candidate, relay_launch,
     repair_orphaned_memory_relay, resume_observation_transitions, retry_parameter_configuration,
 };
-
-#[tauri::command]
 pub async fn mcp_observation_status_all() -> Result<Vec<McpObservationStatus>, String> {
     let catalog = read_catalog()?;
     let manifests = observation_manifests()?;
@@ -447,8 +445,6 @@ pub async fn mcp_observation_status_all() -> Result<Vec<McpObservationStatus>, S
     statuses.sort_by(|a, b| (&a.name, &a.agent).cmp(&(&b.name, &b.agent)));
     Ok(statuses)
 }
-
-#[tauri::command]
 pub async fn mcp_observation_set(name: String, agent: String, enabled: bool) -> Result<McpObservationStatus, String> {
     let _guard = lock_observation_writes()?;
     if !is_mcp_target(&agent) { return Err("此 Agent 不支持 MCP observation".into()); }
@@ -575,25 +571,18 @@ pub async fn mcp_observation_set(name: String, agent: String, enabled: bool) -> 
 }
 
 // ── Tauri 命令 ────────────────────────────────────────────────────────────────
-
-#[tauri::command]
 pub async fn mcp_catalog_list() -> Result<Vec<McpCatalogEntry>, String> {
     read_catalog()
 }
-
-#[tauri::command]
 pub async fn mcp_catalog_migration_report() -> Result<Vec<String>, String> {
     with_catalog(false, |_, state| Ok(state.report.clone()))
 }
-
-#[tauri::command]
 pub async fn mcp_catalog_upsert(entry: McpCatalogEntry) -> Result<McpCatalogEntry, String> {
     upsert_catalog_entry(entry)
 }
 
 /// Explicit import re-reads the selected source and records its existing assignment.
 /// Ordinary edits cannot create or restore stale assignment claims.
-#[tauri::command]
 pub async fn mcp_catalog_import(name: String, agent: String) -> Result<McpCatalogEntry, String> {
     if !is_mcp_target(&agent) || is_memory_server_name(&name) {
         return Err("不支持导入该 MCP 配置".into());
@@ -697,7 +686,6 @@ fn upsert_entry(
 
 /// 删除库条目。已写入各 Agent 的配置不动（与 Skill 删除语义一致），
 /// 需要先在装备对话框逐个卸载。
-#[tauri::command]
 pub async fn mcp_catalog_delete(name: String) -> Result<(), String> {
     delete_catalog_entry(&name)
 }
@@ -715,7 +703,6 @@ pub(crate) fn delete_catalog_entry(name: &str) -> Result<(), String> {
 }
 
 /// 装备：写入目标 Agent 配置，并把 agent 记入 assigned_agents。
-#[tauri::command]
 pub async fn mcp_equip(name: String, agent: String) -> Result<McpCatalogEntry, String> {
     if !is_mcp_target(&agent) {
         return Err(format!("暂不支持 {agent} 的 MCP 配置"));
@@ -733,7 +720,6 @@ pub async fn mcp_equip(name: String, agent: String) -> Result<McpCatalogEntry, S
 }
 
 /// 卸载：从目标 Agent 配置移除，并从 assigned_agents 去掉。
-#[tauri::command]
 pub async fn mcp_unequip(name: String, agent: String) -> Result<McpCatalogEntry, String> {
     if !is_mcp_target(&agent) {
         return Err(format!("暂不支持 {agent} 的 MCP 配置"));
@@ -746,7 +732,6 @@ pub async fn mcp_unequip(name: String, agent: String) -> Result<McpCatalogEntry,
 }
 
 /// 比较目录与所有 Agent 的现有配置；未纳管但同名的配置也参与比较。
-#[tauri::command]
 pub async fn mcp_status_all() -> Result<Vec<McpAgentStatus>, String> {
     let catalog = read_catalog()?;
     let snapshots = read_mcp_snapshots();
@@ -755,7 +740,6 @@ pub async fn mcp_status_all() -> Result<Vec<McpAgentStatus>, String> {
 }
 
 /// 保留每个 Agent 的同名服务器，并标记相对中央目录的差异及配置版本。
-#[tauri::command]
 pub async fn mcp_import_from_agents() -> Result<McpImportScan, String> {
     let catalog = read_catalog()?;
     let snapshots = read_mcp_snapshots();
@@ -839,8 +823,6 @@ fn configuration_comparison(
         .then(|| "此服务存在观测或恢复记录。可先选择可读取的版本；应用前请关闭观测并重新读取对比。".into());
     Ok(McpConfigurationComparison { name: name.into(), catalog, sources, revision, blocked_reason })
 }
-
-#[tauri::command]
 pub async fn mcp_configuration_compare(name: String) -> Result<McpConfigurationComparison, String> {
     if name.trim().is_empty() || is_memory_server_name(&name) {
         return Err("不支持仲裁该 MCP 服务".into());
@@ -850,7 +832,6 @@ pub async fn mcp_configuration_compare(name: String) -> Result<McpConfigurationC
 }
 
 /// Explicit version arbitration. Only reviewed target files may be replaced.
-#[tauri::command]
 pub async fn mcp_configuration_resolve(
     name: String, revision: String, source: Option<String>, targets: Vec<String>,
 ) -> Result<McpArbitrationResult, String> {

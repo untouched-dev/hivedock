@@ -291,16 +291,13 @@ fn view(config: ProxyConfig) -> ProxySettingsView {
 
 // 这两个命令放在异步运行时上执行：同步命令跑在主线程，存储连接锁被后台任务
 // 占着时会卡住界面。
-#[tauri::command]
 pub async fn network_proxy_get(
-    telemetry: tauri::State<'_, TelemetryStore>,
+    telemetry: crate::web_runtime::State<'_, TelemetryStore>,
 ) -> Result<ProxySettingsView, String> {
     Ok(view(load(&telemetry)))
 }
-
-#[tauri::command]
 pub async fn network_proxy_set(
-    telemetry: tauri::State<'_, TelemetryStore>,
+    telemetry: crate::web_runtime::State<'_, TelemetryStore>,
     config: ProxyConfig,
 ) -> Result<ProxySettingsView, String> {
     let config = config.validated().map_err(String::from)?;
@@ -318,7 +315,6 @@ pub struct ProxyTestResult {
 /// 用一份配置（通常是尚未保存的草稿）访问公网，验证它能否连通。
 /// 失败原因以稳定代码返回：proxy_test_connect / proxy_test_timeout /
 /// proxy_test_failed。
-#[tauri::command]
 pub async fn network_proxy_test(config: ProxyConfig) -> Result<ProxyTestResult, String> {
     let config = config.validated().map_err(String::from)?;
     let client = apply(reqwest::Client::builder(), &config)

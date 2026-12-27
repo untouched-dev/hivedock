@@ -838,20 +838,17 @@ pub fn agent_source_info(id: &str) -> Option<AgentSourceInfo> {
         mcp_config_path: mcp_config_path(id).map(|path| path.to_string_lossy().to_string()),
     })
 }
-
-#[tauri::command]
 pub async fn agent_sources_list() -> Result<Vec<AgentSourceInfo>, String> {
     // Discovering configuration paths can walk transcript directories. Never do
     // it on the desktop event loop, even when the list is refreshed manually.
-    tauri::async_runtime::spawn_blocking(|| {
+    crate::web_runtime::async_runtime::spawn_blocking(|| {
         AGENT_SOURCE_IDS.iter().filter_map(|id| agent_source_info(id)).collect()
     }).await.map_err(|error| error.to_string())
 }
 
 /// 设置或清除某个 Agent 的跨设备路径覆盖。两个字段都传 None/空即恢复自动探测。
-#[tauri::command]
 pub fn agent_source_set_override(
-    app: tauri::AppHandle,
+    app: crate::web_runtime::AppHandle,
     id: String,
     transcript_roots: Option<Vec<String>>,
     config_home: Option<String>,
@@ -892,9 +889,7 @@ pub fn agent_source_set_override(
     }
     Ok(info)
 }
-
-#[tauri::command]
-pub fn agent_source_set_scan_enabled(app: tauri::AppHandle, id: String, enabled: bool) -> Result<AgentSourceInfo, String> {
+pub fn agent_source_set_scan_enabled(app: crate::web_runtime::AppHandle, id: String, enabled: bool) -> Result<AgentSourceInfo, String> {
     if !is_supported_source(&id) {
         return Err(format!("暂不支持本地转录扫描：{id}"));
     }

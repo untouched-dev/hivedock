@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { invoke } from '@tauri-apps/api/core'
-import { save } from '@tauri-apps/plugin-dialog'
+import { invoke } from '../../lib/webBridge'
+import { save } from '../../lib/webDialog'
 import { Check, Copy, Download, ImageDown, Loader2, X } from 'lucide-react'
 import { Modal } from '../../components/Modal'
 import {

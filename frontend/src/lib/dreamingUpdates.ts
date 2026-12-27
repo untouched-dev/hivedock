@@ -1,4 +1,4 @@
-import { listen } from '@tauri-apps/api/event'
+import { listen } from './webBridge'
 
 /** One refresh in flight and one trailing update. A user decision or the end
  * of a run always wins over a burst of page/group progress notifications. */

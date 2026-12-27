@@ -69,20 +69,16 @@ fn admin_password(create: bool) -> Result<Zeroizing<String>, String> {
         Err(_) => Err(unavailable.into()),
     }
 }
-
-#[tauri::command]
 pub(crate) fn cloud_vault_baidu_setup() -> Result<Setup, String> {
     setup()
 }
-
-#[tauri::command]
 pub(crate) async fn cloud_vault_baidu_deploy(
     install_parent: String,
     refresh_token: String,
-    progress: tauri::ipc::Channel<String>,
+    progress: crate::web_runtime::ipc::Channel<String>,
 ) -> Result<Setup, String> {
     let refresh_token = Zeroizing::new(refresh_token);
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::web_runtime::async_runtime::spawn_blocking(move || {
         let _exclusive = DEPLOYMENT.try_lock().map_err(|_| BUSY)?;
         let parent = Path::new(&install_parent);
         if !parent.is_absolute() || !parent.is_dir() {

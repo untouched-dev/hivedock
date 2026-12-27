@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { invoke } from '@tauri-apps/api/core'
+import { invoke } from '../lib/webBridge'
 import { useTranslation } from 'react-i18next'
 import { Check, Copy, Eye, EyeOff, Loader2, Settings2 } from 'lucide-react'
 import { copyText } from '../lib/cloudVaultUi'

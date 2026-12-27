@@ -1,7 +1,7 @@
 import { mcpApi } from '../../../api/mcp'
 import type { ClaudeDesktopMcpConfig } from '../../../types/mcp'
 import { useEffect, useId, useState } from 'react'
-import { open } from '@tauri-apps/plugin-dialog'
+import { open } from '../../../lib/webDialog'
 import { useTranslation } from 'react-i18next'
 
 import { RefreshCw, Loader2, Check, FolderOpen, ChevronRight } from 'lucide-react'

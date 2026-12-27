@@ -2,7 +2,7 @@ import { McpModal } from './McpModal'
 import { mcpApi } from '../../../api/mcp'
 
 import { useId, useState } from 'react'
-import { open } from '@tauri-apps/plugin-dialog'
+import { open } from '../../../lib/webDialog'
 import { useTranslation } from 'react-i18next'
 
 import { Plug, Loader2, X, Check, FolderOpen } from 'lucide-react'

@@ -38,13 +38,13 @@ pub(crate) fn replacement_basis(action: &RefinementAction) -> Option<&Refinement
 }
 
 pub(super) async fn finish(
-    store: &TelemetryStore, app: &Option<tauri::AppHandle>, config: &DreamingConfig, manual: bool,
+    store: &TelemetryStore, app: &Option<crate::web_runtime::AppHandle>, config: &DreamingConfig, manual: bool,
     record: &mut DreamRunRecord, cancel: &Arc<AtomicBool>, single_retry: bool,
 ) -> Result<(), String> {
     let id = record.refinement_run_id.clone().ok_or("缺少梦境审阅记录")?;
     let reader = store.clone();
     let work = id.clone();
-    let pending = tauri::async_runtime::spawn_blocking(move || {
+    let pending = crate::web_runtime::async_runtime::spawn_blocking(move || {
         let run = reader.dream_work_progress(&work)?;
         Ok::<_, String>(run.view.actions.into_iter().filter(|a| a.status == "pending" && a.kind == "conflict")
             .collect::<Vec<_>>())
@@ -100,7 +100,7 @@ pub(super) async fn finish(
         }
         let writer = store.clone();
         let work = id.clone();
-        tauri::async_runtime::spawn_blocking(move || writer.dream_auto_conflict(&work, action.id, basis))
+        crate::web_runtime::async_runtime::spawn_blocking(move || writer.dream_auto_conflict(&work, action.id, basis))
             .await.map_err(|e| e.to_string())??;
         if let Some(handle) = app { let _ = handle.emit("memory-dreaming-updated", ()); }
     }

@@ -7,7 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tauri::State;
+use crate::web_runtime::State;
 
 use crate::telemetry_store::TelemetryStore;
 
@@ -255,7 +255,6 @@ fn apply_profile(session: &mut StoredSession, profile: Profile) {
 }
 
 /// 本地账号状态，不发起网络请求。
-#[tauri::command]
 pub async fn hive_plaza_account(
     telemetry: State<'_, TelemetryStore>,
 ) -> Result<HivePlazaAccount, String> {
@@ -265,7 +264,6 @@ pub async fn hive_plaza_account(
 }
 
 /// 用 AI 时刻账号密码登录。密码只随本次请求发出，不写入任何存储。
-#[tauri::command]
 pub async fn hive_plaza_login(
     telemetry: State<'_, TelemetryStore>,
     identity: String,
@@ -318,7 +316,6 @@ pub async fn hive_plaza_login(
 
 /// 向服务端校验会话并刷新昵称；会话失效时清除本地凭证。
 /// 网络错误返回 Err 且保留本地登录状态，离线时不会被误判为退出。
-#[tauri::command]
 pub async fn hive_plaza_verify(
     telemetry: State<'_, TelemetryStore>,
 ) -> Result<HivePlazaAccount, String> {
@@ -354,7 +351,6 @@ pub async fn hive_plaza_verify(
 
 /// 先清除本地凭证，再在后台尽力注销服务端会话：服务器不可达时界面不必
 /// 等待请求超时，网络失败也不影响本地退出。
-#[tauri::command]
 pub async fn hive_plaza_logout(
     telemetry: State<'_, TelemetryStore>,
 ) -> Result<HivePlazaAccount, String> {
@@ -367,7 +363,7 @@ pub async fn hive_plaza_logout(
     if !token.is_empty() {
         if let Ok(client) = http_client() {
             let logout_url = format!("{server}/api/auth/logout");
-            tauri::async_runtime::spawn(async move {
+            crate::web_runtime::async_runtime::spawn(async move {
                 let _ = client.post(logout_url).bearer_auth(token).send().await;
             });
         }
@@ -376,7 +372,6 @@ pub async fn hive_plaza_logout(
 }
 
 /// 修改广场服务器地址；`url` 为空时恢复默认。地址变化会退出当前账号。
-#[tauri::command]
 pub async fn hive_plaza_set_server(
     telemetry: State<'_, TelemetryStore>,
     url: Option<String>,
@@ -490,7 +485,6 @@ fn catalog_item(value: &Value) -> Option<PlazaCatalogItem> {
 }
 
 /// 浏览在线广场；需要登录。
-#[tauri::command]
 pub async fn hive_plaza_online_catalog(
     telemetry: State<'_, TelemetryStore>,
     query: Option<String>,
@@ -537,7 +531,6 @@ pub async fn hive_plaza_online_catalog(
 }
 
 /// 把卡片发布到在线广场；需要登录。凭证失效时返回 not_signed_in，不自动重登。
-#[tauri::command]
 pub async fn hive_plaza_online_publish(
     telemetry: State<'_, TelemetryStore>,
     card_json: String,
@@ -586,7 +579,6 @@ fn require_session(store: &TelemetryStore) -> Result<(String, String), String> {
 }
 
 /// 删除在线广场上的卡片；只有作者本人可以删除。未登录返回 not_signed_in。
-#[tauri::command]
 pub async fn hive_plaza_online_delete(
     telemetry: State<'_, TelemetryStore>,
     card_id: String,
@@ -655,7 +647,6 @@ fn comment_from(value: &Value) -> Option<PlazaComment> {
 }
 
 /// 点赞或取消点赞；需要登录。
-#[tauri::command]
 pub async fn hive_plaza_online_like(
     telemetry: State<'_, TelemetryStore>,
     card_id: String,
@@ -685,7 +676,6 @@ pub async fn hive_plaza_online_like(
 }
 
 /// 收藏或取消收藏；需要登录。
-#[tauri::command]
 pub async fn hive_plaza_online_favorite(
     telemetry: State<'_, TelemetryStore>,
     card_id: String,
@@ -715,7 +705,6 @@ pub async fn hive_plaza_online_favorite(
 }
 
 /// 评论列表；需要登录。
-#[tauri::command]
 pub async fn hive_plaza_online_comments(
     telemetry: State<'_, TelemetryStore>,
     card_id: String,
@@ -747,7 +736,6 @@ pub async fn hive_plaza_online_comments(
 }
 
 /// 发表评论；需要登录。
-#[tauri::command]
 pub async fn hive_plaza_online_comment(
     telemetry: State<'_, TelemetryStore>,
     card_id: String,
@@ -786,7 +774,6 @@ pub async fn hive_plaza_online_comment(
 }
 
 /// 删除自己的评论；需要登录。
-#[tauri::command]
 pub async fn hive_plaza_online_comment_delete(
     telemetry: State<'_, TelemetryStore>,
     card_id: String,

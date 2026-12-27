@@ -33,8 +33,6 @@ pub struct McpScanResult {
 }
 
 // ── Local directory scan ─────────────────────────────────────────────────────
-
-#[tauri::command]
 pub async fn scan_mcp_local(
     dir: String,
     provider: Option<LlmProvider>,

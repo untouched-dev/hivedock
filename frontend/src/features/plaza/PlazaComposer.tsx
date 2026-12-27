@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
-import { open, save } from '@tauri-apps/plugin-dialog'
+import { open, save } from '../../lib/webDialog'
 import { useTranslation } from 'react-i18next'
 import {
   ChevronDown,

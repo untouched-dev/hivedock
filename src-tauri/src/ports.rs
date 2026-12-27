@@ -10,8 +10,6 @@ pub struct PortInfo {
     pub protocol: String,
     pub state: String,
 }
-
-#[tauri::command]
 pub fn list_listening_ports() -> Vec<PortInfo> {
     #[cfg(windows)]
     {
@@ -153,8 +151,6 @@ fn parse_ss_process(s: &str) -> (String, u32) {
         .unwrap_or(0);
     (name, pid)
 }
-
-#[tauri::command]
 pub fn kill_port(port: u16) -> Result<String, String> {
     #[cfg(windows)]
     {

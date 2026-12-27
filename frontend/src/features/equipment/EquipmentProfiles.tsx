@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { invoke } from '@tauri-apps/api/core'
+import { invoke } from '../../lib/webBridge'
 import { useTranslation } from 'react-i18next'
 import { ArrowLeft, Layers, RefreshCw } from 'lucide-react'
 import type { McpCatalogEntry } from '../../types/mcp'

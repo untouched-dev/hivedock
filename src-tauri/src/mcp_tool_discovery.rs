@@ -52,7 +52,6 @@ struct CatalogEntry {
 /// Discover the advertised tool list of a catalog entry on explicit request.
 /// HTTP/SSE transports have no safe client implementation yet and return an
 /// honest `unsupported` state instead of inferring tools from observations.
-#[tauri::command]
 pub async fn mcp_discover_tools(name: String) -> Result<McpToolDiscovery, String> {
     let name = name.trim().to_string();
     if name.is_empty() { return Err("MCP 名称不能为空".into()); }
@@ -86,7 +85,7 @@ pub async fn mcp_discover_tools(name: String) -> Result<McpToolDiscovery, String
             ..base
         });
     }
-    let discovery = tauri::async_runtime::spawn_blocking(move || run_stdio_discovery(&entry))
+    let discovery = crate::web_runtime::async_runtime::spawn_blocking(move || run_stdio_discovery(&entry))
         .await.map_err(|_| "MCP 工具探测任务中断".to_string())?;
     match discovery {
         Ok((mut tools, complete)) => {

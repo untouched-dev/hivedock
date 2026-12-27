@@ -19,7 +19,7 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::time::Duration;
-use tauri::Emitter;
+use crate::web_runtime::Emitter;
 
 const HISTORY_ARCHIVE_AUTO_CONFIG_KEY: &str = "history_archive_auto_config";
 const HISTORY_ARCHIVE_AUTO_STATE_KEY: &str = "history_archive_auto_state";
@@ -201,19 +201,15 @@ pub(crate) fn run_archive_background_step(
         yielded_early,
     })
 }
-
-#[tauri::command]
 pub fn telemetry_history_archive_schedule_get(
-    state: tauri::State<'_, TelemetryStore>,
+    state: crate::web_runtime::State<'_, TelemetryStore>,
 ) -> Result<HistoryArchiveScheduleSettings, String> {
     let config = read_auto_config(state.inner());
     let runtime_state = read_auto_state(state.inner());
     Ok(HistoryArchiveScheduleSettings::combine(config, runtime_state))
 }
-
-#[tauri::command]
 pub fn telemetry_history_archive_schedule_set(
-    state: tauri::State<'_, TelemetryStore>,
+    state: crate::web_runtime::State<'_, TelemetryStore>,
     enabled: bool,
     retention_days: Option<u32>,
     interval_hours: Option<u32>,
@@ -237,8 +233,8 @@ pub fn telemetry_history_archive_schedule_set(
 /// Start the single opt-in low-priority background archive scheduler.
 /// Waits for frontend readiness plus a generous grace period so it never enters
 /// the startup critical path.
-pub fn start_history_archive_scheduler(app: tauri::AppHandle) {
-    tauri::async_runtime::spawn(async move {
+pub fn start_history_archive_scheduler(app: crate::web_runtime::AppHandle) {
+    crate::web_runtime::async_runtime::spawn(async move {
         crate::startup::wait_for_frontend_ready().await;
         tokio::time::sleep(HISTORY_ARCHIVE_STARTUP_DELAY).await;
         loop {

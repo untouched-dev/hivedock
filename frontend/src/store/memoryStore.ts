@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import { useShallow } from 'zustand/react/shallow'
-import { invoke } from '@tauri-apps/api/core'
+import { invoke } from '../lib/webBridge'
 import type { BatchDeleteResult, FilterDeletePreview, HookAgentType, HookStatus, IngestStatus, L1ResetResult, MemoryConversationDetail, MemoryDomainItem, MemoryImportance, MemoryImportanceSummary, MemoryImportResult, MemoryItem, MemoryLayerDocument, MemoryLayerRunResult, OrganizeConversationsResult, PendingMemorySession } from '../types/memory'
 import type { MemoryRetrievalDiagnostics, MemoryRetrievalResponse, MemoryRetrievalRouting } from '../types/memory'
 import type { EvidenceAccess } from '../types/memoryEvidence'

@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core'
+import { invoke } from '../lib/webBridge'
 import type { McpAgentStatus, McpCallRefresh, McpCallStats, McpDashboardStats, McpCatalogEntry, McpObservationStatus, DshBridgeStatus, DshBridgeFeatures, MemoryMcpRuntimeStatus, MemoryMcpStatus, MemoryMcpTarget } from '../types/mcp'
 import type { McpScanResult, ClaudeDesktopMcpConfig, McpFailedCallPage, McpToolDiscovery, McpImportScan, McpConfigurationComparison, McpArbitrationResult } from '../types/mcp'
 

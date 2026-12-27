@@ -491,15 +491,11 @@ pub(crate) fn claude_desktop_config_path_with_connection(conn: &Connection) -> R
     }
     config.selected_path.map(PathBuf::from).ok_or_else(|| "无法定位 Claude Desktop 配置文件".into())
 }
-
-#[tauri::command]
 pub fn claude_desktop_mcp_config_get() -> Result<ClaudeDesktopMcpConfig, String> {
     let store = crate::telemetry_store::shared_store().ok_or("本地数据库不可用")?;
     let conn = store.conn.lock().map_err(|_| "MCP 数据库锁不可用")?;
     claude_desktop_config_with_connection(&conn)
 }
-
-#[tauri::command]
 pub fn claude_desktop_mcp_config_set(path: Option<String>) -> Result<ClaudeDesktopMcpConfig, String> {
     if let Some(path) = &path {
         if !PathBuf::from(path).is_absolute() {
@@ -720,8 +716,6 @@ fn remove_file_config(agent_type: &str) -> Result<(), String> {
     )
     .map_err(|error| format!("写入 {} 失败：{error}", path.display()))
 }
-
-#[tauri::command]
 pub async fn memory_mcp_status(agent_type: String) -> Result<MemoryMcpStatus, String> {
     if !supported_agent(&agent_type) {
         return Err(format!("暂不支持 {agent_type} 的 MCP 配置"));
@@ -731,14 +725,12 @@ pub async fn memory_mcp_status(agent_type: String) -> Result<MemoryMcpStatus, St
     // Reading configs and hashing the launcher is blocking I/O; twelve agents
     // are queried at once and must not occupy the async workers that also
     // serve Hook callbacks.
-    tauri::async_runtime::spawn_blocking(move || configuration_status(&agent_type))
+    crate::web_runtime::async_runtime::spawn_blocking(move || configuration_status(&agent_type))
         .await
         .map_err(|error| error.to_string())?
 }
-
-#[tauri::command]
 pub async fn memory_mcp_runtime_status(
-    state: tauri::State<'_, crate::telemetry_store::TelemetryStore>,
+    state: crate::web_runtime::State<'_, crate::telemetry_store::TelemetryStore>,
 ) -> Result<Vec<MemoryMcpRuntimeStatus>, String> {
     let activity = state.mcp_access_activity()?;
     let generic_codex = activity.iter().filter(|item| matches!(
@@ -796,8 +788,7 @@ pub async fn memory_mcp_runtime_status(
 
 /// Configure the user-level MCP registry through the Agent's own CLI.  This
 /// avoids hand-editing Codex TOML or Claude JSON and keeps removal reversible.
-#[tauri::command]
-pub async fn memory_mcp_install(app: tauri::AppHandle, agent_type: String) -> Result<MemoryMcpStatus, String> {
+pub async fn memory_mcp_install(app: crate::web_runtime::AppHandle, agent_type: String) -> Result<MemoryMcpStatus, String> {
     let status = memory_mcp_install_impl(agent_type).await?;
     crate::telemetry_store::trigger_local_ledger_scan(app);
     Ok(status)
@@ -892,8 +883,6 @@ async fn memory_mcp_install_impl(agent_type: String) -> Result<MemoryMcpStatus, 
         detail: "已配置为共享记忆 MCP".into(),
     })
 }
-
-#[tauri::command]
 pub async fn memory_mcp_uninstall(agent_type: String) -> Result<(), String> {
     if !supported_agent(&agent_type) {
         return Err(format!("暂不支持 {agent_type} 的 MCP 配置"));

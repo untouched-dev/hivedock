@@ -74,6 +74,7 @@ const zh = {
     memoryUsage: '使用统计',
     skillsLocal: '本地技能',
     skillsPublished: '已发布',
+    skillsCorpus: 'SkillCorpus',
   },
   cloudVaultStatus: {
     pillPrefix: '云端',

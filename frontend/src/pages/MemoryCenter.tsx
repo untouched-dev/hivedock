@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { listen } from '@tauri-apps/api/event'
-import { open } from '@tauri-apps/plugin-dialog'
+import { listen } from '../lib/webBridge'
+import { open } from '../lib/webDialog'
 import {
   Brain, Search, Trash2, CheckCircle2, XCircle, Loader2, X,
   Webhook, RefreshCw, ChevronDown, ChevronUp, Star, Database, FolderOpen,

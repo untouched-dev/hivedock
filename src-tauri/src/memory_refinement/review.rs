@@ -57,7 +57,7 @@ impl BatchBudget {
         let output = u64::from(llm::text_output_limit(provider, ModelPurpose::MemoryReview));
         let provider_id = provider.id.clone();
         let model = provider.model.clone();
-        let decision = tauri::async_runtime::spawn_blocking(move || {
+        let decision = crate::web_runtime::async_runtime::spawn_blocking(move || {
             // The pricing snapshot itself may use the database. Obtain it
             // before beginning the single-writer budget transaction.
             let prices = match crate::provider_catalog::pricing_snapshot() {
@@ -200,7 +200,7 @@ async fn send(
     };
     if let (Some(held), Ok(result)) = (reservation, &response) {
         let usage = match result { Ok(response) => &response.request.usage, Err(error) => &error.usage }.clone();
-        tauri::async_runtime::spawn_blocking(move || held.settle(&usage)).await
+        crate::web_runtime::async_runtime::spawn_blocking(move || held.settle(&usage)).await
             .map_err(|e| ReviewFailure::Other(e.to_string()))?.map_err(ReviewFailure::Other)?;
     }
     match response {

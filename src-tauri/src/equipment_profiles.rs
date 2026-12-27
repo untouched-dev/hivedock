@@ -208,11 +208,9 @@ async fn plan(name: &str, target: &str) -> Result<ProfilePlan, String> {
         items,
     })
 }
-#[tauri::command]
 pub async fn equipment_profile_list() -> Result<Vec<EquipmentProfile>, String> {
     read(KEY)
 }
-#[tauri::command]
 pub async fn equipment_profile_save(profile: EquipmentProfile) -> Result<EquipmentProfile, String> {
     let _guard = OPERATIONS.lock().await;
     let profile = normalize(profile)?;
@@ -222,21 +220,18 @@ pub async fn equipment_profile_save(profile: EquipmentProfile) -> Result<Equipme
     save(KEY, &profiles)?;
     Ok(profile)
 }
-#[tauri::command]
 pub async fn equipment_profile_delete(name: String) -> Result<(), String> {
     let _guard = OPERATIONS.lock().await;
     let mut profiles: Vec<EquipmentProfile> = read(KEY)?;
     profiles.retain(|p| p.name != name);
     save(KEY, &profiles)
 }
-#[tauri::command]
 pub async fn equipment_profile_preview(
     name: String,
     target: String,
 ) -> Result<ProfilePlan, String> {
     plan(&name, &target).await
 }
-#[tauri::command]
 pub async fn equipment_profile_logs() -> Result<Vec<ApplyLog>, String> {
     read("equipment.logs.v1")
 }
@@ -247,7 +242,6 @@ fn journal(log: &ApplyLog) -> Result<(), String> {
     logs.truncate(50);
     save("equipment.logs.v1", &logs)
 }
-#[tauri::command]
 pub async fn equipment_profile_apply(
     name: String,
     target: String,

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { invoke } from '@tauri-apps/api/core'
+import { invoke } from '../lib/webBridge'
 import { Plus, Trash2, CheckCircle, XCircle, Loader2, Eye, EyeOff, AlertCircle, Brain, ExternalLink, ChevronDown, Server, RefreshCw } from 'lucide-react'
 import { Combobox } from '../components/Combobox'
 import { DomainRoutingSettings } from '../features/memory/DomainRoutingSettings'

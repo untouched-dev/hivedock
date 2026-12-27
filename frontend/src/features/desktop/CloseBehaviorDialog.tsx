@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
-import { listen } from '@tauri-apps/api/event'
+import { listen } from '../../lib/webBridge'
 import { Loader2, PanelBottomClose } from 'lucide-react'
 import { useDesktopStore, type DesktopPreferences } from './store'
 

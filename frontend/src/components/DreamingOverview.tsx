@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { invoke } from '@tauri-apps/api/core'
+import { invoke } from '../lib/webBridge'
 import { useTranslation } from 'react-i18next'
 import { ChevronRight, Clock3, Info, Loader2, RotateCcw } from 'lucide-react'
 import { formatLocalDateTime } from '../lib/dateTime'

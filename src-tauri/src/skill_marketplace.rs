@@ -1011,8 +1011,6 @@ fn cache_is_fresh(cache: &SourceCache) -> bool {
         })
         .unwrap_or(false)
 }
-
-#[tauri::command]
 pub async fn skill_marketplace_list(refresh: bool) -> Result<MarketplaceCatalog, String> {
     let mut cache = read_cache().unwrap_or_default();
     // `async move` 会按值捕获：先取出共享引用，缓存本体才能在 await 之后继续可变借用。
@@ -1075,8 +1073,6 @@ async fn select_skill_dir(
     .ok_or("该技能不在官方目录中，请刷新目录后重试")?;
     Ok((source, snapshot, dir))
 }
-
-#[tauri::command]
 pub async fn skill_marketplace_preview(
     source: String,
     skill_id: String,
@@ -1132,8 +1128,6 @@ fn safe_relative_path(value: &str) -> Option<PathBuf> {
     }
     Some(path.to_path_buf())
 }
-
-#[tauri::command]
 pub async fn skill_marketplace_install(
     source: String,
     skill_id: String,

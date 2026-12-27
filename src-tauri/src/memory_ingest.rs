@@ -783,9 +783,8 @@ fn take_import_chunks(text: &str) -> Vec<String> {
 /// Manually import a folder of exported conversations or memory documents.
 /// Only safe text formats are read and the selected source is never treated as
 /// an executable configuration file.
-#[tauri::command]
 pub async fn memory_import_folder(
-    telemetry: tauri::State<'_, crate::telemetry_store::TelemetryStore>,
+    telemetry: crate::web_runtime::State<'_, crate::telemetry_store::TelemetryStore>,
     folder: String,
 ) -> Result<MemoryImportResult, String> {
     let root = PathBuf::from(&folder)
@@ -905,9 +904,8 @@ type TranscriptTurnReader = fn(&Path, &str) -> std::io::Result<Vec<(String, Stri
 /// Populate newly introduced receipt previews from retained Stop records.
 /// This never calls the LLM or memory backend; it only reads the original
 /// local transcript and preserves user/assistant messages in the local ledger.
-#[tauri::command]
 pub async fn telemetry_backfill_conversations() -> Result<u32, String> {
-    tauri::async_runtime::spawn_blocking(backfill_conversations_impl)
+    crate::web_runtime::async_runtime::spawn_blocking(backfill_conversations_impl)
         .await.map_err(|error| error.to_string())?
 }
 
@@ -1126,10 +1124,8 @@ fn parse_typed_l1_candidates(
 fn now_str() -> String {
     chrono::Local::now().format("%H:%M:%S").to_string()
 }
-
-#[tauri::command]
 pub async fn memory_short_term_consolidate(
-    telemetry: tauri::State<'_, crate::telemetry_store::TelemetryStore>,
+    telemetry: crate::web_runtime::State<'_, crate::telemetry_store::TelemetryStore>,
     days: Option<i64>,
 ) -> Result<MemoryLayerRunResult, String> {
     begin_layer_refresh()?;
@@ -1137,25 +1133,21 @@ pub async fn memory_short_term_consolidate(
     end_layer_refresh();
     result
 }
-
-#[tauri::command]
 pub async fn memory_long_term_profile_draft(
-    telemetry: tauri::State<'_, crate::telemetry_store::TelemetryStore>,
+    telemetry: crate::web_runtime::State<'_, crate::telemetry_store::TelemetryStore>,
 ) -> Result<MemoryLayerRunResult, String> {
     begin_layer_refresh()?;
     let result = draft_l3(&telemetry).await;
     end_layer_refresh();
     result
 }
-
-#[tauri::command]
 pub async fn memory_long_term_profile_publish(
-    telemetry: tauri::State<'_, crate::telemetry_store::TelemetryStore>,
+    telemetry: crate::web_runtime::State<'_, crate::telemetry_store::TelemetryStore>,
     document_id: String,
     content: Option<String>,
 ) -> Result<crate::telemetry_store::MemoryLayerDocument, String> {
     let store = telemetry.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::web_runtime::async_runtime::spawn_blocking(move || {
         let document = store.publish_memory_layer_document(&document_id, content.as_deref())?;
         if document.layer != "l3" {
             return Err("只能发布 L3 Profile 草案".into());
@@ -1166,31 +1158,26 @@ pub async fn memory_long_term_profile_publish(
 
 /// 手动编辑已发布的 L2 工作记忆正文：L2 生成即发布、没有发布闸门，
 /// 保存即覆盖当前发布版，下一次注入与 L3 草案立刻生效。
-#[tauri::command]
 pub async fn memory_layer_document_update(
-    telemetry: tauri::State<'_, crate::telemetry_store::TelemetryStore>,
+    telemetry: crate::web_runtime::State<'_, crate::telemetry_store::TelemetryStore>,
     document_id: String,
     content: String,
 ) -> Result<crate::telemetry_store::MemoryLayerDocument, String> {
     let store = telemetry.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::web_runtime::async_runtime::spawn_blocking(move || {
         store.update_published_memory_layer_content(&document_id, &content)
     }).await.map_err(|error| error.to_string())?
 }
-
-#[tauri::command]
 pub async fn memory_long_term_profile_delete_draft(
-    telemetry: tauri::State<'_, crate::telemetry_store::TelemetryStore>,
+    telemetry: crate::web_runtime::State<'_, crate::telemetry_store::TelemetryStore>,
     document_id: String,
 ) -> Result<(), String> {
     let store = telemetry.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || store.delete_l3_draft(&document_id))
+    crate::web_runtime::async_runtime::spawn_blocking(move || store.delete_l3_draft(&document_id))
         .await.map_err(|error| error.to_string())?
 }
-
-#[tauri::command]
 pub async fn memory_layer_documents(
-    telemetry: tauri::State<'_, crate::telemetry_store::TelemetryStore>,
+    telemetry: crate::web_runtime::State<'_, crate::telemetry_store::TelemetryStore>,
     layer: String,
 ) -> Result<Vec<crate::telemetry_store::MemoryLayerDocument>, String> {
     if !matches!(layer.as_str(), "l2" | "l3") {
@@ -1216,23 +1203,17 @@ pub(crate) fn connected_agent_count() -> u32 {
     }
     count
 }
-
-#[tauri::command]
-pub fn memory_hook_install(app: tauri::AppHandle, agent_type: String) -> Result<Vec<String>, String> {
+pub fn memory_hook_install(app: crate::web_runtime::AppHandle, agent_type: String) -> Result<Vec<String>, String> {
     let events = hooks::install_hook_for(agent_type)?;
     crate::telemetry_store::trigger_local_ledger_scan(app);
     Ok(events)
 }
-
-#[tauri::command]
 pub fn memory_hook_uninstall(agent_type: String) -> Result<(), String> {
     hooks::uninstall_hook_for(agent_type)
 }
-
-#[tauri::command]
 pub async fn memory_hook_status(agent_type: String) -> Result<HookStatus, String> {
     // Status reads several Agent config files; keep it off the async workers.
-    tauri::async_runtime::spawn_blocking(move || hooks::hook_status_for(agent_type))
+    crate::web_runtime::async_runtime::spawn_blocking(move || hooks::hook_status_for(agent_type))
         .await
         .map_err(|error| error.to_string())?
 }
@@ -1250,13 +1231,11 @@ pub struct IngestStatus {
     pub extraction_progress: ExtractionProgress,
     pub recent: Vec<IngestLog>,
 }
-
-#[tauri::command]
 pub async fn memory_ingest_status(
-    state: tauri::State<'_, IngestStore>,
+    state: crate::web_runtime::State<'_, IngestStore>,
 ) -> Result<IngestStatus, String> {
     let store = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::web_runtime::async_runtime::spawn_blocking(move || {
         let model_provider_id = llm::memory_extraction_config().provider_id;
         let model_ready = model_provider_id.as_deref()
             .is_some_and(|id| llm::memory_extraction_provider_by_id(id).is_ok());
@@ -1273,9 +1252,7 @@ pub async fn memory_ingest_status(
         }
     }).await.map_err(|error| error.to_string())
 }
-
-#[tauri::command]
-pub fn memory_ingest_set_enabled(state: tauri::State<'_, IngestStore>, enabled: bool) {
+pub fn memory_ingest_set_enabled(state: crate::web_runtime::State<'_, IngestStore>, enabled: bool) {
     state.set_enabled(enabled);
 }
 
@@ -1290,8 +1267,6 @@ pub struct OrganizeConversationsResult {
     pub failure_reasons: Vec<String>,
     pub cancelled: bool,
 }
-
-#[tauri::command]
 pub fn memory_ingest_cancel_organize() -> bool {
     let active = MANUAL_EXTRACTION.lock().unwrap();
     if let Some(sender) = active.as_ref() {
@@ -1301,8 +1276,6 @@ pub fn memory_ingest_cancel_organize() -> bool {
         false
     }
 }
-
-#[tauri::command]
 pub async fn memory_ingest_organize_conversations() -> Result<OrganizeConversationsResult, String> {
     let run = ManualExtractionGuard::start()?;
     let ingest = ingest_store().ok_or("自动沉淀模块尚未初始化")?;
@@ -1423,24 +1396,22 @@ pub async fn memory_ingest_organize_conversations() -> Result<OrganizeConversati
 
 /// 「待提取记忆」面板的会话列表：已完成但尚未成功提炼的会话，
 /// 只带开头摘要，不返回完整对话正文。
-#[tauri::command]
 pub async fn memory_pending_l1_sessions(
-    state: tauri::State<'_, crate::telemetry_store::TelemetryStore>,
+    state: crate::web_runtime::State<'_, crate::telemetry_store::TelemetryStore>,
     limit: Option<u32>,
 ) -> Result<Vec<crate::telemetry_store::PendingMemorySession>, String> {
     let telemetry = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || telemetry.pending_memory_session_list(limit.unwrap_or(200)))
+    crate::web_runtime::async_runtime::spawn_blocking(move || telemetry.pending_memory_session_list(limit.unwrap_or(200)))
         .await.map_err(|error| error.to_string())?
 }
 
 /// 面板弹窗用的完整 sanitized 对话正文（user/assistant 轮次）。
-#[tauri::command]
 pub async fn memory_l1_conversation_detail(
-    state: tauri::State<'_, crate::telemetry_store::TelemetryStore>,
+    state: crate::web_runtime::State<'_, crate::telemetry_store::TelemetryStore>,
     event_key: String,
 ) -> Result<crate::telemetry_store::MemoryConversationDetail, String> {
     let telemetry = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::web_runtime::async_runtime::spawn_blocking(move || {
         telemetry.conversation_detail_by_event_key(&event_key)?
             .ok_or_else(|| "未找到该会话的完整对话记录".to_string())
     }).await.map_err(|error| error.to_string())?
@@ -1449,7 +1420,6 @@ pub async fn memory_l1_conversation_detail(
 /// Organize a single staged conversation from the pending panel.  Extraction
 /// still goes through the configured memory model; nothing is written when
 /// the model is unavailable, and the row is marked failed with the reason.
-#[tauri::command]
 pub async fn memory_ingest_organize_session(
     event_key: String,
 ) -> Result<OrganizeConversationsResult, String> {
@@ -1530,68 +1500,57 @@ pub async fn memory_ingest_organize_session(
 /// Native L1 storage is the reliable source of completed-conversation memory.
 /// Explicit, user-initiated L1 rebuild.  This never deletes L0 transcripts;
 /// it only clears derived layers and requeues completed conversations.
-#[tauri::command]
 pub async fn local_memory_reset_for_reextraction(
-    telemetry: tauri::State<'_, crate::telemetry_store::TelemetryStore>,
+    telemetry: crate::web_runtime::State<'_, crate::telemetry_store::TelemetryStore>,
 ) -> Result<crate::telemetry_store::L1ResetResult, String> {
     let store = telemetry.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || store.reset_l1_for_reextraction())
+    crate::web_runtime::async_runtime::spawn_blocking(move || store.reset_l1_for_reextraction())
         .await.map_err(|error| error.to_string())?
 }
-
-#[tauri::command]
 pub async fn local_memory_update(
-    telemetry: tauri::State<'_, crate::telemetry_store::TelemetryStore>,
+    telemetry: crate::web_runtime::State<'_, crate::telemetry_store::TelemetryStore>,
     id: String,
     content: String,
 ) -> Result<(), String> {
     let store = telemetry.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || store.update_local_l1_memory(&id, &content))
+    crate::web_runtime::async_runtime::spawn_blocking(move || store.update_local_l1_memory(&id, &content))
         .await.map_err(|error| error.to_string())?
 }
-
-#[tauri::command]
 pub async fn local_memory_delete(
-    telemetry: tauri::State<'_, crate::telemetry_store::TelemetryStore>,
+    telemetry: crate::web_runtime::State<'_, crate::telemetry_store::TelemetryStore>,
     id: String,
 ) -> Result<(), String> {
     let store = telemetry.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || store.delete_local_l1_memory(&id))
+    crate::web_runtime::async_runtime::spawn_blocking(move || store.delete_local_l1_memory(&id))
         .await.map_err(|error| error.to_string())?
 }
-
-#[tauri::command]
 pub async fn local_memory_delete_batch(
-    telemetry: tauri::State<'_, crate::telemetry_store::TelemetryStore>,
+    telemetry: crate::web_runtime::State<'_, crate::telemetry_store::TelemetryStore>,
     ids: Vec<String>,
 ) -> Result<crate::telemetry_store::BatchDeleteResult, String> {
     let store = telemetry.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || store.delete_local_l1_memories_batch(&ids))
+    crate::web_runtime::async_runtime::spawn_blocking(move || store.delete_local_l1_memories_batch(&ids))
         .await.map_err(|error| error.to_string())?
 }
-
-#[tauri::command]
 pub async fn local_memory_filter_delete_preview(
-    telemetry: tauri::State<'_, crate::telemetry_store::TelemetryStore>,
+    telemetry: crate::web_runtime::State<'_, crate::telemetry_store::TelemetryStore>,
     domain_id: Option<String>,
     memory_type: Option<String>,
 ) -> Result<crate::telemetry_store::FilterDeletePreview, String> {
     let store = telemetry.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::web_runtime::async_runtime::spawn_blocking(move || {
         store.preview_delete_local_l1_by_filter(domain_id.as_deref(), memory_type.as_deref())
     })
         .await.map_err(|error| error.to_string())?
 }
-
-#[tauri::command]
 pub async fn local_memory_delete_by_filter(
-    telemetry: tauri::State<'_, crate::telemetry_store::TelemetryStore>,
+    telemetry: crate::web_runtime::State<'_, crate::telemetry_store::TelemetryStore>,
     domain_id: Option<String>,
     memory_type: Option<String>,
     include_user_defined: bool,
 ) -> Result<crate::telemetry_store::BatchDeleteResult, String> {
     let store = telemetry.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::web_runtime::async_runtime::spawn_blocking(move || {
         store.delete_local_l1_memories_by_filter(
             domain_id.as_deref(),
             memory_type.as_deref(),
@@ -1604,15 +1563,14 @@ pub async fn local_memory_delete_by_filter(
 /// 用户手动添加自定义长期记忆：固定 long_term 并标记 user_defined，
 /// 自动整理与 L1 重建都会跳过它，只有用户能在面板删改；scope 指定
 /// 归属层级（l2 工作记忆 / l3 长期 Profile，默认 l3），两层相互独立。
-#[tauri::command]
 pub async fn local_memory_add_user(
-    telemetry: tauri::State<'_, crate::telemetry_store::TelemetryStore>,
+    telemetry: crate::web_runtime::State<'_, crate::telemetry_store::TelemetryStore>,
     content: String,
     memory_type: Option<String>,
     scope: Option<String>,
 ) -> Result<crate::telemetry_store::LocalMemory, String> {
     let store = telemetry.inner().clone();
-    let created = tauri::async_runtime::spawn_blocking(move || {
+    let created = crate::web_runtime::async_runtime::spawn_blocking(move || {
         let created = store.add_user_defined_l1_memory(
             &content, memory_type.as_deref().unwrap_or("fact"), scope.as_deref().unwrap_or("l3"),
         )?;
@@ -1633,7 +1591,7 @@ pub fn start_idle_flusher(store: IngestStore) {
     if store.flusher_started.swap(true, Ordering::AcqRel) {
         return;
     }
-    tauri::async_runtime::spawn(async move {
+    crate::web_runtime::async_runtime::spawn(async move {
         use futures_util::FutureExt;
         // Local setters wake us immediately. Cloud/external writes bypass
         // those commands, so observe their revision at most every 30 seconds.
@@ -1659,7 +1617,7 @@ pub fn start_idle_flusher(store: IngestStore) {
                     let work = store.inner.lock().unwrap().automatic.take_ready(Instant::now(), idle);
                     let Some(mut work) = work else { break };
                     let worker_store = store.clone();
-                    tauri::async_runtime::spawn(async move {
+                    crate::web_runtime::async_runtime::spawn(async move {
                         // An unexpected worker panic must not consume a slot
                         // forever or lose the immutable transcript batch.
                         let outcome = std::panic::AssertUnwindSafe(worker_store.ingest_memory(&mut work))
@@ -1689,28 +1647,24 @@ pub fn start_idle_flusher(store: IngestStore) {
         }
     });
 }
-
-#[tauri::command]
 pub async fn memory_auto_refresh_get(
-    telemetry: tauri::State<'_, crate::telemetry_store::TelemetryStore>,
+    telemetry: crate::web_runtime::State<'_, crate::telemetry_store::TelemetryStore>,
 ) -> Result<AutoRefreshConfig, String> {
     let store = telemetry.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::web_runtime::async_runtime::spawn_blocking(move || {
         Ok(parse_auto_refresh_config(
             store.app_setting_get_readonly::<Value>(AUTO_REFRESH_SETTING_KEY),
         ))
     }).await.map_err(|error| error.to_string())?
 }
-
-#[tauri::command]
 pub async fn memory_auto_refresh_set(
-    telemetry: tauri::State<'_, crate::telemetry_store::TelemetryStore>,
+    telemetry: crate::web_runtime::State<'_, crate::telemetry_store::TelemetryStore>,
     enabled: bool,
     l2_days: u32,
     l3_days: u32,
 ) -> Result<AutoRefreshConfig, String> {
     let store = telemetry.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::web_runtime::async_runtime::spawn_blocking(move || {
         // 越界值收敛后回传，设置页据此显示生效值。
         let config = AutoRefreshConfig {
             enabled,

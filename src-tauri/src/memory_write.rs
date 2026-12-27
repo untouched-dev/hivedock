@@ -7,7 +7,7 @@ use std::collections::HashSet;
 
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use tauri::Emitter;
+use crate::web_runtime::Emitter;
 
 use crate::telemetry_store::mcp_write::McpWriteQueueItem;
 use crate::telemetry_store::{
@@ -628,42 +628,34 @@ pub(crate) fn forget_memory_with_store(
         "reason": reason,
     }))
 }
-
-#[tauri::command]
 pub fn mcp_memory_write_policy_get(
-    telemetry: tauri::State<'_, TelemetryStore>,
+    telemetry: crate::web_runtime::State<'_, TelemetryStore>,
 ) -> String {
     telemetry.mcp_memory_write_policy()
 }
-
-#[tauri::command]
 pub fn mcp_memory_write_policy_set(
-    telemetry: tauri::State<'_, TelemetryStore>,
+    telemetry: crate::web_runtime::State<'_, TelemetryStore>,
     policy: String,
 ) -> Result<String, String> {
     telemetry.set_mcp_memory_write_policy(&policy)
 }
-
-#[tauri::command]
 pub async fn mcp_memory_write_queue_list(
-    telemetry: tauri::State<'_, TelemetryStore>,
+    telemetry: crate::web_runtime::State<'_, TelemetryStore>,
     status: Option<String>,
 ) -> Result<Vec<McpWriteQueueItem>, String> {
     let store = telemetry.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || store.list_mcp_write_queue(status.as_deref()))
+    crate::web_runtime::async_runtime::spawn_blocking(move || store.list_mcp_write_queue(status.as_deref()))
         .await
         .map_err(|e| e.to_string())?
 }
-
-#[tauri::command]
 pub async fn mcp_memory_write_queue_resolve(
-    app: tauri::AppHandle,
-    telemetry: tauri::State<'_, TelemetryStore>,
+    app: crate::web_runtime::AppHandle,
+    telemetry: crate::web_runtime::State<'_, TelemetryStore>,
     id: String,
     approve: bool,
 ) -> Result<Value, String> {
     let store = telemetry.inner().clone();
-    let result = tauri::async_runtime::spawn_blocking(move || -> Result<Value, String> {
+    let result = crate::web_runtime::async_runtime::spawn_blocking(move || -> Result<Value, String> {
         let Some(item) = store.get_mcp_write_queue_item(&id)? else {
             return Err("未找到对应的待确认写入请求".into());
         };
@@ -707,15 +699,13 @@ pub async fn mcp_memory_write_queue_resolve(
     let _ = app.emit("telemetry-updated", ());
     Ok(result)
 }
-
-#[tauri::command]
 pub async fn mcp_memory_undo_write(
-    app: tauri::AppHandle,
-    telemetry: tauri::State<'_, TelemetryStore>,
+    app: crate::web_runtime::AppHandle,
+    telemetry: crate::web_runtime::State<'_, TelemetryStore>,
     memory_id: String,
 ) -> Result<(), String> {
     let store = telemetry.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::web_runtime::async_runtime::spawn_blocking(move || {
         let Some((existing, _, _)) = store.find_l1_memory_by_id(&memory_id)? else {
             return Err("该记忆已不存在或已被删除".into());
         };
@@ -729,11 +719,9 @@ pub async fn mcp_memory_undo_write(
     let _ = app.emit("memory-vault-updated", ());
     Ok(())
 }
-
-#[tauri::command]
 pub async fn mcp_memory_restore_forgotten(
-    app: tauri::AppHandle,
-    telemetry: tauri::State<'_, TelemetryStore>,
+    app: crate::web_runtime::AppHandle,
+    telemetry: crate::web_runtime::State<'_, TelemetryStore>,
     content: String,
     memory_type: Option<String>,
     scope: Option<String>,
@@ -742,7 +730,7 @@ pub async fn mcp_memory_restore_forgotten(
     pinned: Option<bool>,
 ) -> Result<Value, String> {
     let store = telemetry.inner().clone();
-    let result = tauri::async_runtime::spawn_blocking(move || {
+    let result = crate::web_runtime::async_runtime::spawn_blocking(move || {
         let mut args = json!({
             "content": content,
             "memory_type": memory_type.unwrap_or_else(|| "fact".into()),

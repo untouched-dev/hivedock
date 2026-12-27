@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
-import { Channel, invoke } from '@tauri-apps/api/core'
+import { Channel, invoke } from '../lib/webBridge'
 import { useTranslation } from 'react-i18next'
 import { AlertTriangle, Check, ChevronLeft, ChevronRight, Loader2, RefreshCw, Trash2, Undo2 } from 'lucide-react'
 import { sourceLabel } from './ConversationDialog'

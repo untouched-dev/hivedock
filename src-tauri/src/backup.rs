@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{backup, Connection};
 use serde::Serialize;
-use tauri::State;
+use crate::web_runtime::State;
 use zip::ZipArchive;
 use zip::ZipWriter;
 
@@ -95,8 +95,6 @@ fn walkdir_inner(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
     }
     Ok(())
 }
-
-#[tauri::command]
 pub fn config_export(
     dest_path: String,
     store: State<'_, TelemetryStore>,
@@ -255,8 +253,6 @@ pub struct ImportResult {
     pub archive_shards_restored: usize,
     pub app_restart_required: bool,
 }
-
-#[tauri::command]
 pub fn config_import(
     source_path: String,
     store: State<'_, TelemetryStore>,

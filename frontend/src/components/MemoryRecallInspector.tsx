@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
-import { invoke } from '@tauri-apps/api/core'
+import { invoke } from '../lib/webBridge'
 import { useTranslation } from 'react-i18next'
 import { AlertTriangle, Loader2, RefreshCw, X } from 'lucide-react'
 import { Modal } from './Modal'

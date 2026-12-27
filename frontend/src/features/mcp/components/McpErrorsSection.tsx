@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useRef, useState } from 'react'
-import { listen } from '@tauri-apps/api/event'
+import { listen } from '../../../lib/webBridge'
 import { useTranslation } from 'react-i18next'
 import { RefreshCw } from 'lucide-react'
 import { mcpApi } from '../../../api/mcp'

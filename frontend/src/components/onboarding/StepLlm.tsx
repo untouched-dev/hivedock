@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { invoke } from '@tauri-apps/api/core'
+import { invoke } from '../../lib/webBridge'
 import { Loader2 } from 'lucide-react'
 import { LlmSettings, type LlmProvider } from '../../pages/LlmSettings'
 

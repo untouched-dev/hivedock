@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use tauri::Emitter;
+use crate::web_runtime::Emitter;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -586,8 +586,7 @@ fn cache_upsert_skill(item: &SkillItem) {
 
 /// Import existing skills into the HiveDock shared directory.  Each
 /// source retains its own namespace so equal names never silently overwrite.
-#[tauri::command]
-pub async fn skill_scan(app: tauri::AppHandle) -> Result<Vec<SkillItem>, String> {
+pub async fn skill_scan(app: crate::web_runtime::AppHandle) -> Result<Vec<SkillItem>, String> {
     let result = skill_scan_impl(&app);
     if result.is_err() {
         // Keep successfully imported entries visible even if a later source fails.
@@ -596,7 +595,7 @@ pub async fn skill_scan(app: tauri::AppHandle) -> Result<Vec<SkillItem>, String>
     result
 }
 
-fn skill_scan_impl(app: &tauri::AppHandle) -> Result<Vec<SkillItem>, String> {
+fn skill_scan_impl(app: &crate::web_runtime::AppHandle) -> Result<Vec<SkillItem>, String> {
     let root = shared_root()?;
     std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
     let mut imported = Vec::new();
@@ -822,8 +821,6 @@ pub fn skill_list_impl() -> Result<Vec<SkillItem>, String> {
     }
     refresh_skill_cache()
 }
-
-#[tauri::command]
 pub async fn skill_list() -> Result<Vec<SkillItem>, String> {
     skill_list_impl()
 }
@@ -841,18 +838,12 @@ pub fn skill_read_impl(source: String, name: String) -> Result<SkillDocument, St
     let content = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
     Ok(SkillDocument { item, content })
 }
-
-#[tauri::command]
 pub async fn skill_read(source: String, name: String) -> Result<SkillDocument, String> {
     skill_read_impl(source, name)
 }
-
-#[tauri::command]
 pub async fn skill_sync_preview(target: String) -> Result<SkillSyncPreview, String> {
     build_preview(&target)
 }
-
-#[tauri::command]
 pub async fn skill_sync_apply(target: String, overwrite: bool) -> Result<SkillSyncPreview, String> {
     let preview = build_preview(&target)?;
     let destination_root = target_root(&target)?;
@@ -876,7 +867,6 @@ pub async fn skill_sync_apply(target: String, overwrite: bool) -> Result<SkillSy
 /// 对比一个已装备 Skill 在共享库与目标 Agent 本地的全部差异文件。
 /// 只返回两侧哈希不同或仅一侧存在的文件；文本内容双侧给出，供前端做
 /// 行级 diff；二进制或缺失侧为 None。
-#[tauri::command]
 pub async fn skill_drift_detail(
     target: String,
     source: String,
@@ -947,7 +937,6 @@ fn read_text_optional(path: &Path) -> Option<String> {
 /// 共享库（版本号+1，status 与装备关系保留），并同步 SQLite 缓存。随后
 /// 向其他已装备 Agent 推送新版本，但**只覆盖那些本地副本与采纳前共享库一致
 /// 的 Agent**；本地自己也改过的 Agent 会被跳过，避免覆盖其未采纳的改动。
-#[tauri::command]
 pub async fn skill_adopt_local(
     target: String,
     source: String,
@@ -1025,7 +1014,6 @@ pub async fn skill_adopt_local(
 
 /// 单条覆盖部署：把共享库里某个 Skill 部署到目标 Agent（本地被改后丢弃
 /// Agent 改动、恢复为共享库版本）。不牵连同一 Agent 的其他待更新项。
-#[tauri::command]
 pub async fn skill_sync_apply_one(
     target: String,
     source: String,
@@ -1066,7 +1054,6 @@ pub struct SkillPublishedDrift {
 /// 汇总所有已发布 Skill 在各已装备 Agent 本地的漂移状态：本地无副本 →
 /// missing；哈希与共享库不一致 → modified（附差异文件数）；否则 in_sync。
 /// 这是「已发布」页版本仲裁的数据来源：任何 Agent 的本地修改都在此浮现。
-#[tauri::command]
 pub async fn skill_published_drift() -> Result<Vec<SkillPublishedDrift>, String> {
     let mut result = Vec::new();
     for item in shared_skills()?
@@ -1259,8 +1246,6 @@ fn apply_assignment(
     write_manifest(&path, &manifest)?;
     managed_skill_item(source, name)
 }
-
-#[tauri::command]
 pub async fn skill_set_status(
     source: String,
     name: String,
@@ -1273,8 +1258,6 @@ pub async fn skill_set_status(
     cache_upsert_skill(&item);
     Ok(item)
 }
-
-#[tauri::command]
 pub async fn skill_set_assignment(
     source: String,
     name: String,
@@ -1294,8 +1277,6 @@ pub struct SkillBulkRef {
     pub source: String,
     pub name: String,
 }
-
-#[tauri::command]
 pub async fn skill_set_status_bulk(
     items: Vec<SkillBulkRef>,
     status: String,
@@ -1318,8 +1299,6 @@ pub async fn skill_set_status_bulk(
         Ok(report.item)
     })
 }
-
-#[tauri::command]
 pub async fn skill_set_assignment_bulk(
     items: Vec<SkillBulkRef>,
     target: String,
@@ -1414,7 +1393,6 @@ fn deploy_published_skill(
 }
 
 /// 一步完成发布、设置装备目标和定向同步，不遍历或改写其他已发布技能。
-#[tauri::command]
 pub async fn skill_publish(
     source: String,
     name: String,
@@ -1445,8 +1423,6 @@ fn publish_at(path: &Path, source: &str, assigned_agents: Vec<String>) -> Result
     }
     Ok(item)
 }
-
-#[tauri::command]
 pub async fn skill_rollback_latest(source: String, name: String) -> Result<SkillItem, String> {
     let path = managed_skill_path(&source, &name)?;
     let skill_dir = path.parent().unwrap_or(&path).to_path_buf();
@@ -1521,7 +1497,6 @@ fn delete_shared_skill_dir(source: &str, name: &str) -> Result<(), String> {
 
 /// 删除共享库中的一个 Skill：整个目录（SKILL.md、附属脚本、manifest、
 /// 历史快照）从 shared-skills 中移除。已同步到目标 Agent 的副本不受影响。
-#[tauri::command]
 pub async fn skill_delete(source: String, name: String) -> Result<(), String> {
     delete_shared_skill_dir(&source, &name)
 }
@@ -1545,7 +1520,6 @@ pub struct SkillUninstallReport {
 /// 卸载已发布技能：先从各 Agent 的技能目录移除由共享库部署且未被改动的副本，
 /// 再从共享库删除。只删除内容与共享库一致的副本——Agent 自己的同名技能或
 /// 用户在客户端里改过的副本一律保留，并在结果里说明。
-#[tauri::command]
 pub async fn skill_uninstall(source: String, name: String) -> Result<SkillUninstallReport, String> {
     let path = managed_skill_path(&source, &name)?;
     let skill_dir = path.parent().unwrap_or(&path).to_path_buf();

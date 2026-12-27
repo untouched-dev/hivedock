@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { invoke } from '@tauri-apps/api/core'
+import { invoke } from '../lib/webBridge'
 import { ArrowLeft, Brain, CheckSquare, Loader2, RefreshCw, Tags, Trash2, X } from 'lucide-react'
 import { useMemoryFields } from '../store/memoryStore'
 import type { FilterDeletePreview, MemoryItem } from '../types/memory'

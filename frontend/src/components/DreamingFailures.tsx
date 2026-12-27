@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { invoke } from '@tauri-apps/api/core'
+import { invoke } from '../lib/webBridge'
 import { AlertCircle, AlertTriangle, ChevronLeft, ChevronRight, Info, RotateCw } from 'lucide-react'
 import type { DreamFailurePage, DreamRetry, DreamRunRecord } from '../types/memory'
 import { useMemoryFields } from '../store/memoryStore'

@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core'
+import { invoke } from '../lib/webBridge'
 import type { TelemetryEvent, TelemetryLiveStatus, TelemetrySummary, TelemetryUsageAnalytics, TelemetryUsageBucket, TelemetryUsageRecord, TelemetryUsageRefresh } from '../types/telemetry'
 
 export const telemetryApi = {

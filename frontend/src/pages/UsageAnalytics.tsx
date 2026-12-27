@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { listen } from '@tauri-apps/api/event'
+import { listen } from '../lib/webBridge'
 import {
   Activity, BarChart3, CalendarDays, Database, FileClock,
   Calculator, Gauge, Grid3X3, RefreshCw, SlidersHorizontal, Sparkles, Zap,

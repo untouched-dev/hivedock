@@ -22,7 +22,7 @@ use std::sync::{
     Arc, Mutex,
 };
 use std::time::{Duration, Instant};
-use tauri::{Emitter, Manager};
+use crate::web_runtime::{Emitter, Manager};
 
 mod automatic;
 mod commands;
@@ -479,7 +479,7 @@ fn backoff_key(provider_id: &str) -> String {
 // keep using a provider after the user has changed or disabled it.
 async fn review_provider(store: &TelemetryStore, record: &mut DreamRunRecord, manual: bool)
     -> Result<Option<crate::llm::LlmProvider>, String> {
-    let selected = tauri::async_runtime::spawn_blocking(crate::llm::memory_extraction_provider)
+    let selected = crate::web_runtime::async_runtime::spawn_blocking(crate::llm::memory_extraction_provider)
         .await.map_err(|error| error.to_string())??;
     if provider_wait(store, &selected.id, record, manual, Utc::now()) { return Ok(None); }
     Ok(Some(selected))
@@ -588,7 +588,7 @@ async fn apply_pending_dream_actions(
     if let Err(reason) = phase_policy(store, config, manual, &cancel) { return Ok(Some(reason)); }
     let mutation_store = store.clone();
     let config = config.clone();
-    let (run, pause) = tauri::async_runtime::spawn_blocking(move || {
+    let (run, pause) = crate::web_runtime::async_runtime::spawn_blocking(move || {
         let mut run = None;
         if let Err(reason) = phase_policy(&mutation_store, &config, manual, &cancel) { return Ok((run, Some(reason))); }
         if !apply.is_empty() { run = Some(mutation_store.refinement_apply_automatic(&id, apply, &purge)?); }
@@ -608,7 +608,7 @@ async fn apply_pending_dream_actions(
 /// Continue the admitted job until completion or a real stop condition. The
 /// same journal and cluster cursor survive policy yields and application restarts.
 async fn execute_dream_cycle(
-    store: TelemetryStore, app: Option<tauri::AppHandle>, config: DreamingConfig,
+    store: TelemetryStore, app: Option<crate::web_runtime::AppHandle>, config: DreamingConfig,
     manual: bool, mut record: DreamRunRecord, cancel: Arc<AtomicBool>, retry_cluster: Option<i64>,
 ) -> DreamRunRecord {
     // Keep the existing admission (including manual/single-group scope), not
@@ -652,7 +652,7 @@ async fn wait_for_review(store: &TelemetryStore, record: &DreamRunRecord, config
 }
 
 async fn run_dream_attempt(
-    store: TelemetryStore, app: Option<tauri::AppHandle>, config: DreamingConfig,
+    store: TelemetryStore, app: Option<crate::web_runtime::AppHandle>, config: DreamingConfig,
     manual: bool, mut record: DreamRunRecord, cancel: Arc<AtomicBool>, retry_cluster: Option<i64>,
 ) -> DreamRunRecord {
     let reset_retries = manual && retry_cluster.is_none() && record.status == "failed";
@@ -683,7 +683,7 @@ async fn run_dream_attempt(
         let policy: DreamPlanPolicy = serde_json::from_str(&plan.ok_or("缺少旧版计划")?).map_err(|e| e.to_string())?;
         let reader = store.clone();
         let id = record.id.clone();
-        let mut run = tauri::async_runtime::spawn_blocking(move || reader.dream_work_load(&id))
+        let mut run = crate::web_runtime::async_runtime::spawn_blocking(move || reader.dream_work_load(&id))
             .await.map_err(|e| e.to_string())??;
         if run.tasks.is_empty() {
             set_dream_outcome(&mut record, None);
@@ -739,7 +739,7 @@ async fn run_dream_attempt(
                 break;
             };
             let excerpt_store = store.clone();
-            candidates = tauri::async_runtime::spawn_blocking(move || {
+            candidates = crate::web_runtime::async_runtime::spawn_blocking(move || {
                 for state in &mut candidates { state.view.source_excerpt = excerpt_store.refinement_source_excerpt(state)?; }
                 Ok::<_, String>(candidates)
             }).await.map_err(|error| error.to_string())??;
@@ -845,13 +845,13 @@ async fn run_dream_attempt(
 }
 
 /// Start the single opt-in, low-priority idle background Memory Dreaming scheduler.
-pub fn start_memory_dreaming_scheduler(app: tauri::AppHandle) {
-    tauri::async_runtime::spawn(async move {
+pub fn start_memory_dreaming_scheduler(app: crate::web_runtime::AppHandle) {
+    crate::web_runtime::async_runtime::spawn(async move {
         tokio::time::sleep(STARTUP_GRACE_DELAY).await;
         loop {
             let store = app.state::<TelemetryStore>().inner().clone();
             let scheduler_store = store.clone();
-            let admission = tauri::async_runtime::spawn_blocking(move || {
+            let admission = crate::web_runtime::async_runtime::spawn_blocking(move || {
                 let admission = prepare_automatic_slice(&scheduler_store);
                 let queued = scheduler_store.dream_job_pending().ok().flatten().is_some();
                 (admission, queued)

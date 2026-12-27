@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { invoke } from '@tauri-apps/api/core'
+import { invoke } from '../lib/webBridge'
 import { RefreshCw, Zap, Search, AlertTriangle } from 'lucide-react'
 import { Modal } from '../components/Modal'
 

@@ -146,21 +146,17 @@ impl TelemetryStore {
         })
     }
 }
-
-#[tauri::command]
 pub(crate) async fn telemetry_usage_pricing_get(
-    store: tauri::State<'_, TelemetryStore>, legacy: Option<PricingRules>,
+    store: crate::web_runtime::State<'_, TelemetryStore>, legacy: Option<PricingRules>,
 ) -> Result<PricingRules, String> {
     let store = store.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || store.load_usage_pricing(legacy)).await.map_err(|e| e.to_string())?
+    crate::web_runtime::async_runtime::spawn_blocking(move || store.load_usage_pricing(legacy)).await.map_err(|e| e.to_string())?
 }
-
-#[tauri::command]
 pub(crate) async fn telemetry_usage_pricing_set(
-    store: tauri::State<'_, TelemetryStore>, key: String, field: UsagePriceField, rate: f64,
+    store: crate::web_runtime::State<'_, TelemetryStore>, key: String, field: UsagePriceField, rate: f64,
 ) -> Result<UsagePricingRule, String> {
     let store = store.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || store.set_usage_price(key, field, rate)).await.map_err(|e| e.to_string())?
+    crate::web_runtime::async_runtime::spawn_blocking(move || store.set_usage_price(key, field, rate)).await.map_err(|e| e.to_string())?
 }
 
 #[cfg(test)]

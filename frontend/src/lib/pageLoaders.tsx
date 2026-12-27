@@ -11,6 +11,7 @@ export const EnvManager = lazy(() => import('../pages/EnvManager').then(module =
 export const Settings = lazy(() => import('../pages/Settings').then(module => ({ default: module.Settings })))
 export const SkillLibrary = lazy(loadSkillLibrary)
 export const PublishedSkills = lazy(() => import('../pages/PublishedSkills').then(module => ({ default: module.PublishedSkills })))
+export const SkillCorpus = lazy(() => import('../pages/SkillCorpus').then(module => ({ default: module.SkillCorpus })))
 export const McpLibrary = lazy(() => import('../pages/McpLibrary').then(module => ({ default: module.McpLibrary })))
 export const UsageAnalytics = lazy(() => import('../pages/UsageAnalytics').then(module => ({ default: module.UsageAnalytics })))
 export const PendingMemories = lazy(() => import('../pages/PendingMemories').then(module => ({ default: module.PendingMemories })))

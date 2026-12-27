@@ -5,7 +5,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use tauri::Emitter;
+use crate::web_runtime::Emitter;
 
 use crate::telemetry_store::{MemoryImportance, MemoryImportanceCandidate};
 
@@ -89,7 +89,7 @@ pub(crate) fn dream_cached_vectors(
 pub(crate) fn queue_refined_l1_index(store: crate::telemetry_store::TelemetryStore) -> Result<(), String> {
     if let Some(config) = semantic_config_read_raw(&store)? {
         if let Some(guard) = try_begin_embed_build() {
-            tauri::async_runtime::spawn_blocking(move || {
+            crate::web_runtime::async_runtime::spawn_blocking(move || {
                 let _guard = guard;
                 if let Err(error) = local_semantic::build_index_background(&store, config) {
                     eprintln!("[memory-refinement] background index refresh: {error}");
@@ -134,10 +134,8 @@ fn semantic_config_read_with_budget(
     }
     local_semantic::validate_config(value).map(Some)
 }
-
-#[tauri::command]
 pub fn memory_semantic_config_get(
-    telemetry: tauri::State<'_, crate::telemetry_store::TelemetryStore>,
+    telemetry: crate::web_runtime::State<'_, crate::telemetry_store::TelemetryStore>,
 ) -> Result<Option<Value>, String> {
     // The API key never leaves the native process; the UI only learns whether
     // one is stored so it can render the correct placeholder state.
@@ -145,10 +143,8 @@ pub fn memory_semantic_config_get(
         .map(local_semantic::public_config)
         .transpose()
 }
-
-#[tauri::command]
 pub fn memory_semantic_config_set(
-    telemetry: tauri::State<'_, crate::telemetry_store::TelemetryStore>,
+    telemetry: crate::web_runtime::State<'_, crate::telemetry_store::TelemetryStore>,
     config: Option<Value>,
 ) -> Result<Option<Value>, String> {
     let config = config.filter(|value| !value.is_null());
@@ -166,10 +162,8 @@ pub fn memory_semantic_config_set(
     telemetry.app_setting_set("memory_semantic_embedding", &merged)?;
     merged.map(local_semantic::public_config).transpose()
 }
-
-#[tauri::command]
 pub async fn memory_semantic_test(
-    telemetry: tauri::State<'_, crate::telemetry_store::TelemetryStore>,
+    telemetry: crate::web_runtime::State<'_, crate::telemetry_store::TelemetryStore>,
     config: Value,
 ) -> Result<Value, String> {
     // The UI draft never contains the stored API key; merge it (same rules as
@@ -186,9 +180,8 @@ pub async fn memory_semantic_test(
 /// consolidation candidate selection and semantic search. Reads the stored
 /// config (never a caller-supplied one) so the API key stays native-side;
 /// writes nothing to the vector cache.
-#[tauri::command]
 pub async fn memory_semantic_embed_texts(
-    telemetry: tauri::State<'_, crate::telemetry_store::TelemetryStore>,
+    telemetry: crate::web_runtime::State<'_, crate::telemetry_store::TelemetryStore>,
     texts: Vec<String>,
 ) -> Result<Value, String> {
     let config = semantic_config_read_raw(&telemetry)?
@@ -207,9 +200,8 @@ pub async fn memory_semantic_embed_texts(
 
 /// Cheap cached/total/pending count for the settings page progress bar. Never
 /// embeds, never starts the runtime; safe to poll while a build runs.
-#[tauri::command]
 pub async fn memory_semantic_index_status(
-    telemetry: tauri::State<'_, crate::telemetry_store::TelemetryStore>,
+    telemetry: crate::web_runtime::State<'_, crate::telemetry_store::TelemetryStore>,
 ) -> Result<Value, String> {
     let config = semantic_config_read_raw(&telemetry)?
         .ok_or_else(|| "语义检索未配置：请先在设置中启用并保存 embedding 服务".to_string())?;
@@ -220,10 +212,9 @@ pub async fn memory_semantic_index_status(
 
 /// Manual incremental build from the settings page. Embeds only the missing
 /// signatures and reports the resulting status plus how many were embedded.
-#[tauri::command]
 pub async fn memory_semantic_index_build(
-    telemetry: tauri::State<'_, crate::telemetry_store::TelemetryStore>,
-    app: tauri::AppHandle,
+    telemetry: crate::web_runtime::State<'_, crate::telemetry_store::TelemetryStore>,
+    app: crate::web_runtime::AppHandle,
 ) -> Result<Value, String> {
     let config = semantic_config_read_raw(&telemetry)?
         .ok_or_else(|| "语义检索未配置：请先在设置中启用并保存 embedding 服务".to_string())?;
@@ -286,19 +277,15 @@ fn parse_embedding_auto_build_config(raw: Option<Value>) -> EmbeddingAutoBuildCo
     config.interval_hours = config.interval_hours.clamp(1, 168);
     config
 }
-
-#[tauri::command]
 pub fn memory_embedding_auto_build_get(
-    telemetry: tauri::State<'_, crate::telemetry_store::TelemetryStore>,
+    telemetry: crate::web_runtime::State<'_, crate::telemetry_store::TelemetryStore>,
 ) -> Result<EmbeddingAutoBuildConfig, String> {
     Ok(parse_embedding_auto_build_config(
         telemetry.app_setting_get::<Value>(EMBEDDING_AUTO_BUILD_SETTING_KEY),
     ))
 }
-
-#[tauri::command]
 pub fn memory_embedding_auto_build_set(
-    telemetry: tauri::State<'_, crate::telemetry_store::TelemetryStore>,
+    telemetry: crate::web_runtime::State<'_, crate::telemetry_store::TelemetryStore>,
     enabled: bool,
     interval_hours: u32,
 ) -> Result<EmbeddingAutoBuildConfig, String> {
@@ -329,8 +316,8 @@ impl Drop for EmbedBuildGuard {
 /// 后台按间隔增量构建向量索引：只算未缓存的新记忆，没有新内容时不启动运行时
 /// 或获取构建租约。每轮只跑有限批次，释放跨进程租约并退让给前台查询，未完成时
 /// 短暂等待后续跑。每轮现读配置；未配置语义检索时静默跳过。
-pub fn start_embedding_auto_build_scheduler(app: tauri::AppHandle) {
-    tauri::async_runtime::spawn(async move {
+pub fn start_embedding_auto_build_scheduler(app: crate::web_runtime::AppHandle) {
+    crate::web_runtime::async_runtime::spawn(async move {
         tokio::time::sleep(EMBED_BUILD_STARTUP_DELAY).await;
         loop {
             let mut next_tick = EMBED_BUILD_TICK;
@@ -431,7 +418,7 @@ fn queue_interactive_index(store: crate::telemetry_store::TelemetryStore, warm_r
     if INTERACTIVE_INDEX_QUEUED.compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed).is_err() { return; }
     *last = Some(Instant::now());
     drop(last);
-    tauri::async_runtime::spawn(async move {
+    crate::web_runtime::async_runtime::spawn(async move {
         let _queued = InteractiveIndexGuard;
         let mut warm = warm_runtime;
         loop {
@@ -444,7 +431,7 @@ fn queue_interactive_index(store: crate::telemetry_store::TelemetryStore, warm_r
             let worker_store = store.clone();
             let warm_this_pass = warm;
             warm = false;
-            let result = tauri::async_runtime::spawn_blocking(move || {
+            let result = crate::web_runtime::async_runtime::spawn_blocking(move || {
                 let _guard = guard;
                 if warm_this_pass { local_semantic::warm_runtime(config.clone())?; }
                 if automatic.enabled {
@@ -510,13 +497,11 @@ fn importance_score(
         - duplicate_count * 10)
         .clamp(0, 100)
 }
-
-#[tauri::command]
 pub async fn memory_importance_refresh(
-    telemetry: tauri::State<'_, crate::telemetry_store::TelemetryStore>,
+    telemetry: crate::web_runtime::State<'_, crate::telemetry_store::TelemetryStore>,
 ) -> Result<MemoryImportanceSummary, String> {
     let telemetry = telemetry.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::web_runtime::async_runtime::spawn_blocking(move || {
         let memories = importance_memory_inventory(&telemetry)?;
         refresh_importance_records(&telemetry, memories)
     })
@@ -608,23 +593,19 @@ fn refresh_importance_records(
         message: "已为本地 L1 重新计算重要性：类型、跨会话强化、跨 Agent 使用、检索反馈与重复项".into(),
     })
 }
-
-#[tauri::command]
 pub async fn memory_importance_list(
-    telemetry: tauri::State<'_, crate::telemetry_store::TelemetryStore>,
+    telemetry: crate::web_runtime::State<'_, crate::telemetry_store::TelemetryStore>,
     memory_ids: Vec<String>,
 ) -> Result<Vec<MemoryImportance>, String> {
     telemetry.importance_records(&memory_ids)
 }
-
-#[tauri::command]
 pub async fn memory_importance_set_pinned(
-    telemetry: tauri::State<'_, crate::telemetry_store::TelemetryStore>,
+    telemetry: crate::web_runtime::State<'_, crate::telemetry_store::TelemetryStore>,
     memory_id: String,
     pinned: bool,
 ) -> Result<(), String> {
     let store = telemetry.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || store.set_memory_pinned(&memory_id, pinned))
+    crate::web_runtime::async_runtime::spawn_blocking(move || store.set_memory_pinned(&memory_id, pinned))
         .await.map_err(|error| error.to_string())?
 }
 

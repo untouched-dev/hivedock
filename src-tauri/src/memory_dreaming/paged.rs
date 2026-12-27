@@ -111,7 +111,7 @@ fn commit_page(store: &TelemetryStore, scan: &Scan, mut record: DreamRunRecord, 
     Ok(record)
 }
 
-fn emit(app: &Option<tauri::AppHandle>) {
+fn emit(app: &Option<crate::web_runtime::AppHandle>) {
     // Only the active diary changed. Creation, deletion, human decisions and
     // final completion keep their normal full-refresh notifications.
     if let Some(handle) = app { let _ = handle.emit("memory-dreaming-updated", "progress"); }
@@ -134,7 +134,7 @@ enum ReviewFlow {
 // The shared review journal has exactly one owner. An early pass never
 // consumes a timeline that later pages could extend, or retries a failed group.
 async fn review_ready(
-    store: &TelemetryStore, app: &Option<tauri::AppHandle>, config: &DreamingConfig, manual: bool,
+    store: &TelemetryStore, app: &Option<crate::web_runtime::AppHandle>, config: &DreamingConfig, manual: bool,
     record: &mut DreamRunRecord, cancel: &Arc<AtomicBool>, scan: &Scan,
     work: &mut Option<memory_refinement::StoredRun>, retry_cluster: Option<i64>,
     prefetch: Option<(&AtomicBool, usize)>,
@@ -152,7 +152,7 @@ async fn review_ready(
         let reader = store.clone();
         let job = scan.clone();
         let early = !scan.planned && retry_cluster.is_none();
-        let cluster = tauri::async_runtime::spawn_blocking(move || {
+        let cluster = crate::web_runtime::async_runtime::spawn_blocking(move || {
             if early { reader.dream_select_cluster(&job, active_id, true) }
             else { reader.dream_next_cluster(&job, active_id) }
         }).await.map_err(|e| e.to_string())??;
@@ -185,7 +185,7 @@ async fn review_ready(
                 Err(error) => return Err(error),
             };
             let reader = store.clone();
-            candidates = tauri::async_runtime::spawn_blocking(move || {
+            candidates = crate::web_runtime::async_runtime::spawn_blocking(move || {
                 for state in &mut candidates { state.view.source_excerpt = reader.refinement_source_excerpt(state)?; }
                 Ok::<_, String>(candidates)
             }).await.map_err(|e| e.to_string())??;
@@ -258,7 +258,7 @@ async fn review_ready(
         let writer = store.clone();
         let job = scan.clone();
         let mut diary = record.clone();
-        let (run, diary) = tauri::async_runtime::spawn_blocking(move || {
+        let (run, diary) = crate::web_runtime::async_runtime::spawn_blocking(move || {
             update_dream_action_counts(&mut diary, &run);
             writer.dream_finish_cluster(&job, &task, outcome, &mut run, &mut diary)?;
             Ok::<_, String>((run, diary))

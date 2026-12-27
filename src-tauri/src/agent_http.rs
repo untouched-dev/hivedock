@@ -101,7 +101,7 @@ async fn handle_connection(mut stream: tokio::net::TcpStream, store: Arc<AgentHt
         // large usage batch commits. Never block the async workers with it:
         // they also serve /health and every Tauri async command.
         let (path, body) = (path.to_string(), body.to_string());
-        tauri::async_runtime::spawn_blocking(move || prepare_hook_context(&path, &body))
+        crate::web_runtime::async_runtime::spawn_blocking(move || prepare_hook_context(&path, &body))
             .await
             .unwrap_or_else(|_| (
                 "500 Internal Server Error",
@@ -122,7 +122,7 @@ async fn handle_connection(mut stream: tokio::net::TcpStream, store: Arc<AgentHt
 
     if stream.write_all(http_response.as_bytes()).await.is_ok() && stream.flush().await.is_ok() {
         if let Some(audit) = hook_audit {
-            let _ = tauri::async_runtime::spawn_blocking(move || {
+            let _ = crate::web_runtime::async_runtime::spawn_blocking(move || {
                 if let Some(ledger) = crate::telemetry_store::shared_store() {
                     let _ = ledger.try_record_hook_injection(
                         crate::agent_sources::agent_label(&audit.source),
@@ -281,6 +281,25 @@ async fn read_http_request(
     String::from_utf8(bytes[..required].to_vec()).map_err(|_| "HTTP request is not UTF-8".into())
 }
 
+fn url_decode_simple(input: &str) -> String {
+    let mut bytes = Vec::with_capacity(input.len());
+    let mut it = input.bytes();
+    while let Some(b) = it.next() {
+        match b {
+            b'+' => bytes.push(b' '),
+            b'%' => {
+                if let (Some(h1), Some(h2)) = (it.next(), it.next()) {
+                    if let Ok(val) = u8::from_str_radix(&format!("{}{}", h1 as char, h2 as char), 16) {
+                        bytes.push(val);
+                    }
+                }
+            }
+            _ => bytes.push(b),
+        }
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
 async fn route(
     method: &str,
     path: &str,
@@ -295,8 +314,82 @@ async fn route(
     match (method, path) {
         ("GET", "/health") => (
             "200 OK",
-            json!({"status": "ok", "service": "agent-manager-http"}).to_string(),
+            json!({"status": "ok", "service": "agent-manager-http", "skillcorpus": true}).to_string(),
         ),
+
+        // ── SkillCorpus pre-answer matching & lookup ─────────────────────
+        ("GET", "/skillcorpus/stats") => {
+            match crate::web_runtime::async_runtime::spawn_blocking(crate::skillcorpus::skillcorpus_stats).await {
+                Ok(Ok(stats)) => ("200 OK", serde_json::to_string(&stats).unwrap_or_else(|_| "{}".into())),
+                Ok(Err(e)) => ("500 Internal Server Error", json!({"error": e}).to_string()),
+                Err(_) => ("500 Internal Server Error", json!({"error": "task interrupted"}).to_string()),
+            }
+        }
+        ("GET", p) if p == "/skillcorpus/search" || p.starts_with("/skillcorpus/search?") => {
+            let query_str = p.split_once('?').map(|(_, q)| q).unwrap_or("");
+            let mut q = String::new();
+            let mut category = None;
+            let mut limit = 20usize;
+            for pair in query_str.split('&') {
+                if let Some((k, v)) = pair.split_once('=') {
+                    let decoded = url_decode_simple(v);
+                    match k {
+                        "q" => q = decoded,
+                        "category" => if !decoded.is_empty() { category = Some(decoded); },
+                        "limit" => if let Ok(n) = decoded.parse::<usize>() { limit = n; },
+                        _ => {}
+                    }
+                }
+            }
+            let req = crate::skillcorpus::CorpusQuery {
+                q,
+                category,
+                source: None,
+                license_tier: None,
+                min_quality: None,
+                active_only: true,
+                include_deleted: false,
+                include_body: false,
+                limit,
+                offset: 0,
+            };
+            match crate::web_runtime::async_runtime::spawn_blocking(move || crate::skillcorpus::skillcorpus_search(req)).await {
+                Ok(Ok(res)) => ("200 OK", serde_json::to_string(&res).unwrap_or_else(|_| "{}".into())),
+                Ok(Err(e)) => ("500 Internal Server Error", json!({"error": e}).to_string()),
+                Err(_) => ("500 Internal Server Error", json!({"error": "task interrupted"}).to_string()),
+            }
+        }
+        ("POST", "/skillcorpus/match") => {
+            let parsed: Result<crate::skillcorpus::MatchRequest, _> = serde_json::from_str(body);
+            match parsed {
+                Ok(req) => match crate::web_runtime::async_runtime::spawn_blocking(move || crate::skillcorpus::skillcorpus_match(req)).await {
+                    Ok(Ok(res)) => ("200 OK", serde_json::to_string(&res).unwrap_or_else(|_| "{}".into())),
+                    Ok(Err(e)) => ("500 Internal Server Error", json!({"error": e}).to_string()),
+                    Err(_) => ("500 Internal Server Error", json!({"error": "task interrupted"}).to_string()),
+                },
+                Err(e) => ("400 Bad Request", json!({"error": format!("Invalid match request: {e}")}).to_string()),
+            }
+        }
+        ("GET", p) if p.starts_with("/skillcorpus/skills/") => {
+            let id = p.trim_start_matches("/skillcorpus/skills/").split('?').next().unwrap_or("").to_string();
+            match crate::web_runtime::async_runtime::spawn_blocking(move || crate::skillcorpus::skillcorpus_get(id)).await {
+                Ok(Ok(skill)) => ("200 OK", serde_json::to_string(&skill).unwrap_or_else(|_| "{}".into())),
+                Ok(Err(e)) => ("404 Not Found", json!({"error": e}).to_string()),
+                Err(_) => ("500 Internal Server Error", json!({"error": "task interrupted"}).to_string()),
+            }
+        }
+        ("GET", p) if p == "/knowledge/preamble" || p.starts_with("/knowledge/preamble?") => {
+            let nb = p
+                .split_once('?')
+                .and_then(|(_, q)| q.split('&').find_map(|pair| pair.strip_prefix("notebook=")))
+                .map(url_decode_simple)
+                .filter(|s| !s.is_empty());
+            match crate::web_runtime::async_runtime::spawn_blocking(move || crate::knowledge_vault::knowledge_build_preamble(nb)).await {
+                Ok(Ok(res)) => ("200 OK", serde_json::to_string(&res).unwrap_or_else(|_| "{}".into())),
+                Ok(Err(e)) => ("500 Internal Server Error", json!({"error": e}).to_string()),
+                Err(_) => ("500 Internal Server Error", json!({"error": "task interrupted"}).to_string()),
+            }
+        }
 
         // ── 记忆沉淀 Agent Hook 回调 ──────────────────────────────────────
         ("POST", p) if p == "/memory/hook" || p.starts_with("/memory/hook") => {
@@ -312,7 +405,7 @@ async fn route(
                 .filter(|source| *source != "dsh" && crate::agent_sources::supports_hooks(source))
                 .unwrap_or("unknown");
             let (payload, source) = (body.to_string(), source.to_string());
-            let handled = tauri::async_runtime::spawn_blocking(move || {
+            let handled = crate::web_runtime::async_runtime::spawn_blocking(move || {
                 crate::memory_ingest::ingest_store().map(|ingest| ingest.handle_hook(&payload, &source))
             })
             .await;
@@ -390,7 +483,7 @@ async fn route(
                 }
             };
             let phase = if matches!(observation.phase, crate::dsh_observe::DshObservationPhase::Start) { "start" } else { "end" };
-            let recorded = tauri::async_runtime::spawn_blocking(move || {
+            let recorded = crate::web_runtime::async_runtime::spawn_blocking(move || {
                 crate::telemetry_store::shared_store()
                     .map(|store| crate::dsh_observe::record_observation(&store, &observation))
             })
@@ -423,7 +516,7 @@ async fn route(
             // where blocking is not allowed"）。把整个处理器挪到 blocking
             // 池执行，与其原生同步上下文（MCP stdio）对齐。
             let payload = body.to_string();
-            match tauri::async_runtime::spawn_blocking(move || {
+            match crate::web_runtime::async_runtime::spawn_blocking(move || {
                 handle_memory_recall(&payload, crate::telemetry_store::shared_store().as_deref())
             })
             .await
@@ -438,7 +531,7 @@ async fn route(
 
         ("POST", p) if p == "/memory/evidence" || p.starts_with("/memory/evidence?") => {
             let payload = body.to_string();
-            match tauri::async_runtime::spawn_blocking(move || {
+            match crate::web_runtime::async_runtime::spawn_blocking(move || {
                 handle_memory_evidence(&payload, crate::telemetry_store::shared_store().as_deref())
             }).await {
                 Ok(result) => result,
@@ -461,7 +554,7 @@ async fn route(
         ("POST", p) if p == "/memory/save" || p.starts_with("/memory/save?") => {
             let payload = body.to_string();
             let source = telemetry_source(p).unwrap_or("http_bridge").to_string();
-            match tauri::async_runtime::spawn_blocking(move || {
+            match crate::web_runtime::async_runtime::spawn_blocking(move || {
                 handle_memory_save(&payload, &source, crate::telemetry_store::shared_store().as_deref())
             })
             .await
@@ -477,7 +570,7 @@ async fn route(
         ("POST", p) if p == "/memory/forget" || p.starts_with("/memory/forget?") => {
             let payload = body.to_string();
             let source = telemetry_source(p).unwrap_or("http_bridge").to_string();
-            match tauri::async_runtime::spawn_blocking(move || {
+            match crate::web_runtime::async_runtime::spawn_blocking(move || {
                 handle_memory_forget(&payload, &source, crate::telemetry_store::shared_store().as_deref())
             })
             .await

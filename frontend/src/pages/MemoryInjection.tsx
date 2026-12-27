@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useState } from 'react'
-import { invoke } from '@tauri-apps/api/core'
+import { invoke } from '../lib/webBridge'
 import { useTranslation } from 'react-i18next'
 import { ArrowLeft, CheckCircle2, ChevronDown, ChevronRight, ChevronUp, Cloud, Gauge, Loader2, PenLine, RefreshCw, RotateCcw, Server, Settings2, Zap } from 'lucide-react'
 import { useMcpFields } from '../store/mcpStore'

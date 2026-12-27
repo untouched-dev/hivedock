@@ -1,5 +1,5 @@
-import { Channel, invoke } from '@tauri-apps/api/core'
-import { open } from '@tauri-apps/plugin-dialog'
+import { Channel, invoke } from '../lib/webBridge'
+import { open } from '../lib/webDialog'
 import { CheckCircle2, Copy, Download, ExternalLink, Loader2 } from 'lucide-react'
 import { useCallback, useEffect, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'

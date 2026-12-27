@@ -488,10 +488,8 @@ fn remove_retired_builtins(providers: &mut Vec<LlmProvider>) -> bool {
     });
     providers.len() != before
 }
-
-#[tauri::command]
 pub async fn list_llm_providers() -> Result<Vec<LlmProviderView>, String> {
-    tauri::async_runtime::spawn_blocking(move || list_llm_providers_impl())
+    crate::web_runtime::async_runtime::spawn_blocking(move || list_llm_providers_impl())
         .await
         .map_err(|_| "模型配置操作未完成，请重试".to_string())?
 }
@@ -499,17 +497,12 @@ pub async fn list_llm_providers() -> Result<Vec<LlmProviderView>, String> {
 fn list_llm_providers_impl() -> Result<Vec<LlmProviderView>, String> {
     load_providers()?.into_iter().map(provider_view).collect()
 }
-#[tauri::command]
 pub fn memory_extraction_config_get() -> MemoryExtractionConfig {
     memory_extraction_config()
 }
-
-#[tauri::command]
 pub fn ollama_config_get() -> OllamaConfig {
     ollama_config()
 }
-
-#[tauri::command]
 pub fn ollama_config_set(config: OllamaConfig) -> Result<(), String> {
     let normalized = OllamaConfig {
         base_url: normalize_ollama_base_url(&config.base_url)?,
@@ -519,7 +512,6 @@ pub fn ollama_config_set(config: OllamaConfig) -> Result<(), String> {
 
 /// Probe an Ollama service: fetch its version and the locally installed
 /// model list.  No API key is involved; Ollama binds to loopback by default.
-#[tauri::command]
 pub async fn test_ollama_connection(base_url: String) -> Result<OllamaTestResult, String> {
     let base = normalize_ollama_base_url(&base_url)?;
     let client = crate::network_proxy::builder()
@@ -579,8 +571,6 @@ pub async fn test_ollama_connection(base_url: String) -> Result<OllamaTestResult
         .unwrap_or_default();
     Ok(OllamaTestResult { version, models })
 }
-
-#[tauri::command]
 pub fn memory_extraction_config_set(config: MemoryExtractionConfig) -> Result<(), String> {
     if let Some(provider_id) = config.provider_id.as_deref() {
         let provider = list_llm_providers_impl()?
@@ -985,9 +975,8 @@ fn explain_request_error(error: &reqwest::Error) -> String {
 /// Some OpenAI-compatible gateways flatten a reasoning model's thought text
 /// into `message.content` instead of exposing `reasoning_content`.  Strip
 /// only explicit protocol tags, leaving ordinary XML/Markdown untouched.
-#[tauri::command]
 pub async fn save_llm_provider(provider: LlmProviderInput) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || save_llm_provider_impl(provider))
+    crate::web_runtime::async_runtime::spawn_blocking(move || save_llm_provider_impl(provider))
         .await
         .map_err(|_| "模型配置操作未完成，请重试".to_string())?
 }
@@ -1030,9 +1019,8 @@ fn save_llm_provider_impl(provider: LlmProviderInput) -> Result<(), String> {
     notify_memory_extraction_config_changed();
     Ok(())
 }
-#[tauri::command]
 pub async fn delete_llm_provider(id: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || delete_llm_provider_impl(id))
+    crate::web_runtime::async_runtime::spawn_blocking(move || delete_llm_provider_impl(id))
         .await
         .map_err(|_| "模型配置操作未完成，请重试".to_string())?
 }
@@ -1046,10 +1034,8 @@ fn delete_llm_provider_impl(id: String) -> Result<(), String> {
     notify_memory_extraction_config_changed();
     Ok(())
 }
-
-#[tauri::command]
 pub async fn test_llm_provider(provider: LlmProvider) -> Result<String, String> {
-    let provider = tauri::async_runtime::spawn_blocking(move || resolve_draft(provider))
+    let provider = crate::web_runtime::async_runtime::spawn_blocking(move || resolve_draft(provider))
         .await
         .map_err(|_| "模型凭证读取未完成")??;
     if provider.api_key.is_empty() {
@@ -1108,7 +1094,6 @@ pub async fn test_llm_provider(provider: LlmProvider) -> Result<String, String> 
 /// over time, so typing one by hand is error-prone.  Kept separate from
 /// `test_llm_provider` because the draft provider being edited may not be
 /// saved yet: only the base URL and key are needed here.
-#[tauri::command]
 pub async fn list_llm_models(
     base_url: String,
     api_key: String,

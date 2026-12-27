@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { invoke } from '@tauri-apps/api/core'
+import { invoke } from '../lib/webBridge'
 import { useTranslation } from 'react-i18next'
 import { Loader2 } from 'lucide-react'
 import type { EvidenceAccess, EvidenceResponse } from '../types/memoryEvidence'

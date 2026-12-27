@@ -10,7 +10,7 @@ import { McpCallsSection } from '../features/mcp/components/McpCallsSection'
 import { McpErrorsSection, type McpErrorScopeRequest } from '../features/mcp/components/McpErrorsSection'
 import { MemoryMcpBridgeCards } from '../features/mcp/components/MemoryMcpBridgeCards'
 import { mcpApi } from '../api/mcp'
-import { listen } from '@tauri-apps/api/event'
+import { listen } from '../lib/webBridge'
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 

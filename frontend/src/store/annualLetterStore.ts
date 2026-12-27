@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import { invoke } from '@tauri-apps/api/core'
+import { invoke } from '../lib/webBridge'
 import { selectActiveLetterId } from '../lib/annualLetterFormat'
 import type { LlmProvider } from '../pages/LlmSettings'
 import type {

@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
-import { invoke } from '@tauri-apps/api/core'
-import { open, save } from '@tauri-apps/plugin-dialog'
+import { invoke } from '../lib/webBridge'
+import { open, save } from '../lib/webDialog'
 import { memoryMessage } from '../lib/memoryMessages'
 import { useTranslation } from 'react-i18next'
 import type { EvaluationBackendInfo, EvaluationDatasetSummary, EvaluationPlan, EvaluationReport, EvaluationRunStatus } from '../types/memoryEvaluation'

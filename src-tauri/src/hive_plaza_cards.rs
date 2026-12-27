@@ -7,7 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tauri::State;
+use crate::web_runtime::State;
 
 use crate::telemetry_store::{
     MemoryDomain, PlazaCardInstall, PlazaInstallation, PlazaMemoryDraft, TelemetryStore,
@@ -535,7 +535,7 @@ async fn run_blocking<T: Send + 'static>(
     store: TelemetryStore,
     task: impl FnOnce(&TelemetryStore) -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
-    tauri::async_runtime::spawn_blocking(move || task(&store))
+    crate::web_runtime::async_runtime::spawn_blocking(move || task(&store))
         .await
         .map_err(|error| error.to_string())?
 }
@@ -551,7 +551,6 @@ fn export_json(card: &PlazaCard) -> Result<String, String> {
 }
 
 /// 校验并规范化编辑器产出的卡片 JSON；不写入任何数据。
-#[tauri::command]
 pub async fn hive_plaza_card_canonicalize(card_json: String) -> Result<PlazaCardCanonical, String> {
     let card = parse_card(&card_json)?;
     let content_sha256 = card_sha256(&card)?;
@@ -560,9 +559,8 @@ pub async fn hive_plaza_card_canonicalize(card_json: String) -> Result<PlazaCard
 }
 
 /// 把卡片写入用户选择的位置（统一为 `.json`）；返回最终路径。
-#[tauri::command]
 pub async fn hive_plaza_card_export(path: String, card_json: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::web_runtime::async_runtime::spawn_blocking(move || {
         let path = path.trim();
         if path.is_empty() {
             return Err("请选择保存位置".into());
@@ -645,7 +643,6 @@ fn split_candidates(raw: &str) -> Result<Vec<PlazaSplitItem>, String> {
 }
 
 /// 解析卡片并返回预览：条目、提醒、可选主题与是否已安装。不写入任何数据。
-#[tauri::command]
 pub async fn hive_plaza_card_preview(
     telemetry: State<'_, TelemetryStore>,
     card_json: String,
@@ -654,7 +651,6 @@ pub async fn hive_plaza_card_preview(
 }
 
 /// 安装（或重装）卡片：写入记忆并挂「广场获取」与所选主题；`new_topics` 为需要新建的主题名称。
-#[tauri::command]
 pub async fn hive_plaza_card_install(
     telemetry: State<'_, TelemetryStore>,
     card_json: String,
@@ -671,7 +667,6 @@ pub async fn hive_plaza_card_install(
 }
 
 /// 只保存卡片（正文与元数据），不写入记忆；用于「发布」。
-#[tauri::command]
 pub async fn hive_plaza_card_save(
     telemetry: State<'_, TelemetryStore>,
     card_json: String,
@@ -682,7 +677,6 @@ pub async fn hive_plaza_card_save(
 }
 
 /// 用使用者自己的模型把卡片正文拆成候选条目；不写入任何数据。
-#[tauri::command]
 pub async fn hive_plaza_card_split(card_json: String) -> Result<Vec<PlazaSplitItem>, String> {
     let card = parse_card(&card_json)?;
     let text = if card.body_md.trim().is_empty() {
@@ -714,15 +708,13 @@ pub async fn hive_plaza_card_split(card_json: String) -> Result<Vec<PlazaSplitIt
 }
 
 /// 读取用户选取的本地文件，仅供预览。不会自动发布或运行脚本。
-#[tauri::command]
 pub async fn hive_plaza_skill_import(paths: Vec<String>, folder: bool) -> Result<PlazaSkillImport, String> {
-    tauri::async_runtime::spawn_blocking(move || skill_files::import(&paths, folder))
+    crate::web_runtime::async_runtime::spawn_blocking(move || skill_files::import(&paths, folder))
         .await
         .map_err(|error| error.to_string())?
 }
 
 /// 把卡片正文和已确认的附件打包成本机技能（`plaza` 命名空间）。
-#[tauri::command]
 pub async fn hive_plaza_install_skill(
     card_json: String,
     name: Option<String>,
@@ -740,7 +732,7 @@ pub async fn hive_plaza_install_skill(
     if body.trim().is_empty() {
         return Err("这张卡片没有可打包的正文".into());
     }
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::web_runtime::async_runtime::spawn_blocking(move || {
         crate::skill_registry::install_plaza_skill(
             &card.id,
             &card.title,
@@ -755,7 +747,6 @@ pub async fn hive_plaza_install_skill(
 }
 
 /// 已获取的卡片清单（不含本机发布）。
-#[tauri::command]
 pub async fn hive_plaza_card_list(
     telemetry: State<'_, TelemetryStore>,
 ) -> Result<Vec<PlazaInstalledCard>, String> {
@@ -763,7 +754,6 @@ pub async fn hive_plaza_card_list(
 }
 
 /// 本机发布的卡片清单，供发布页编辑与删除。
-#[tauri::command]
 pub async fn hive_plaza_published_list(
     telemetry: State<'_, TelemetryStore>,
 ) -> Result<Vec<PlazaInstalledCard>, String> {
@@ -771,7 +761,6 @@ pub async fn hive_plaza_published_list(
 }
 
 /// 卸载整张卡片，返回删除的记忆条数。
-#[tauri::command]
 pub async fn hive_plaza_card_uninstall(
     telemetry: State<'_, TelemetryStore>,
     card_id: String,

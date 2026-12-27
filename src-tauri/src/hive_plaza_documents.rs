@@ -547,9 +547,8 @@ fn import_path(path: &str) -> Result<PlazaDocumentImport, String> {
 }
 
 /// 读取用户选择的文档并转换为卡片正文与条目候选。
-#[tauri::command]
 pub async fn hive_plaza_document_import(path: String) -> Result<PlazaDocumentImport, String> {
-    tauri::async_runtime::spawn_blocking(move || import_path(&path))
+    crate::web_runtime::async_runtime::spawn_blocking(move || import_path(&path))
         .await
         .map_err(|error| error.to_string())?
 }

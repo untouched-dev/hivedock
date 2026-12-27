@@ -23,7 +23,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use tauri::{Emitter, State};
+use crate::web_runtime::{Emitter, State};
 
 const TOTAL_WORKFLOW_STEPS: u32 = 5;
 const PORTRAIT_ANCHOR_LIMIT: usize = 50;
@@ -389,7 +389,7 @@ fn begin_active_run(
 
 #[allow(clippy::too_many_arguments)]
 fn emit_progress(
-    app: &tauri::AppHandle,
+    app: &crate::web_runtime::AppHandle,
     latest_progress: &Arc<Mutex<AnnualLetterProgress>>,
     run_id: &str,
     year: i32,
@@ -415,7 +415,7 @@ fn emit_progress(
 }
 
 fn emit_finished(
-    app: &tauri::AppHandle,
+    app: &crate::web_runtime::AppHandle,
     run_id: &str,
     year: i32,
     status: &str,
@@ -3260,14 +3260,12 @@ pub(crate) fn write_png_file(path: &str, bytes: &[u8]) -> Result<(), String> {
     }
     std::fs::write(path, bytes).map_err(|error| format!("无法保存图片：{error}"))
 }
-
-#[tauri::command]
 pub async fn memory_annual_letter_overview(
     telemetry: State<'_, TelemetryStore>,
     year: Option<i32>,
 ) -> Result<AnnualLetterOverview, String> {
     let store = telemetry.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::web_runtime::async_runtime::spawn_blocking(move || {
         let default_year = chrono::Local::now().year();
         let selected_year = year.unwrap_or(default_year);
         let available_years = store.annual_letter_available_years(selected_year)?;
@@ -3322,10 +3320,8 @@ pub async fn memory_annual_letter_overview(
     .await
     .map_err(|_| "年度来信概览加载未完成，请重试".to_string())?
 }
-
-#[tauri::command]
 pub async fn memory_annual_letter_start(
-    app: tauri::AppHandle,
+    app: crate::web_runtime::AppHandle,
     telemetry: State<'_, TelemetryStore>,
     request: AnnualLetterGenerateRequest,
 ) -> Result<AnnualLetterStartResult, String> {
@@ -3336,7 +3332,7 @@ pub async fn memory_annual_letter_start(
 
     let store = telemetry.inner().clone();
     let target_year = request.year;
-    let corpus = tauri::async_runtime::spawn_blocking(move || store.annual_letter_corpus(target_year))
+    let corpus = crate::web_runtime::async_runtime::spawn_blocking(move || store.annual_letter_corpus(target_year))
         .await
         .map_err(|_| "读取年度记忆失败".to_string())??;
 
@@ -3368,7 +3364,7 @@ pub async fn memory_annual_letter_start(
     let app_bg = app.clone();
     let run_id_bg = run_id.clone();
 
-    tauri::async_runtime::spawn(async move {
+    crate::web_runtime::async_runtime::spawn(async move {
         let _guard = guard;
         let result = run_annual_letter_workflow_core(
             &store_bg,
@@ -3409,7 +3405,7 @@ pub async fn memory_annual_letter_start(
                 );
                 let store_save = store_bg.clone();
                 let record_to_save = record.clone();
-                let save_result = tauri::async_runtime::spawn_blocking(move || {
+                let save_result = crate::web_runtime::async_runtime::spawn_blocking(move || {
                     let _ = persist_workflow_log(&workflow_log);
                     store_save.annual_letter_save(&record_to_save)
                 })
@@ -3495,8 +3491,6 @@ pub async fn memory_annual_letter_start(
         total_steps: TOTAL_WORKFLOW_STEPS,
     })
 }
-
-#[tauri::command]
 pub fn memory_annual_letter_cancel(run_id: String) -> Result<bool, String> {
     let guard = active_run_slot()
         .lock()
@@ -3510,22 +3504,18 @@ pub fn memory_annual_letter_cancel(run_id: String) -> Result<bool, String> {
     }
     Ok(false)
 }
-
-#[tauri::command]
 pub async fn memory_annual_letter_delete(
-    app: tauri::AppHandle,
+    app: crate::web_runtime::AppHandle,
     telemetry: State<'_, TelemetryStore>,
     id: String,
 ) -> Result<(), String> {
     let store = telemetry.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || store.annual_letter_delete(&id))
+    crate::web_runtime::async_runtime::spawn_blocking(move || store.annual_letter_delete(&id))
         .await
         .map_err(|_| "删除年度来信未完成".to_string())??;
     let _ = app.emit("annual-letter-updated", ());
     Ok(())
 }
-
-#[tauri::command]
 pub async fn memory_annual_letter_export_markdown(
     telemetry: State<'_, TelemetryStore>,
     id: String,
@@ -3535,17 +3525,15 @@ pub async fn memory_annual_letter_export_markdown(
         return Err("导出路径不能为空".into());
     }
     let store = telemetry.inner().clone();
-    let record = tauri::async_runtime::spawn_blocking(move || store.annual_letter_get(&id))
+    let record = crate::web_runtime::async_runtime::spawn_blocking(move || store.annual_letter_get(&id))
         .await
         .map_err(|_| "读取年度来信未完成".to_string())??
         .ok_or_else(|| "未找到对应的年度来信".to_string())?;
     let markdown = format_letter_markdown_export(&record);
     std::fs::write(&path, markdown).map_err(|error| format!("无法导出 Markdown：{error}"))
 }
-
-#[tauri::command]
 pub async fn memory_annual_letter_export_png(path: String, bytes: Vec<u8>) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || write_png_file(&path, &bytes))
+    crate::web_runtime::async_runtime::spawn_blocking(move || write_png_file(&path, &bytes))
         .await
         .map_err(|_| "导出长图未完成".to_string())?
 }

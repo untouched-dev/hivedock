@@ -118,14 +118,13 @@ pub struct MemoryPage {
 
 /// Revision and rows share one short read transaction. An inventory mutation
 /// between pages invalidates the cursor instead of silently moving rows past it.
-#[tauri::command]
 pub async fn local_memory_page(
-    state: tauri::State<'_, TelemetryStore>,
+    state: crate::web_runtime::State<'_, TelemetryStore>,
     cursor: Option<MemoryPageCursor>,
     limit: Option<u32>,
 ) -> Result<MemoryPage, String> {
     let store = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::web_runtime::async_runtime::spawn_blocking(move || {
         store.with_read_connection(|conn| local_memory_page_on(conn, cursor.as_ref(), limit))
     })
     .await
@@ -237,17 +236,15 @@ pub struct MemoryBrowsePage {
 fn browse_domain(domain_id: &str) -> Option<&str> {
     (domain_id != "all").then_some(domain_id)
 }
-
-#[tauri::command]
 pub async fn local_memory_browse_page(
-    state: tauri::State<'_, TelemetryStore>,
+    state: crate::web_runtime::State<'_, TelemetryStore>,
     domain_id: String,
     memory_type: Option<String>,
     cursor: Option<MemoryBrowseCursor>,
     limit: Option<u32>,
 ) -> Result<MemoryBrowsePage, String> {
     let store = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::web_runtime::async_runtime::spawn_blocking(move || {
         store.with_read_connection(|conn| {
             local_memory_browse_page_on_filtered(conn, &domain_id, memory_type.as_deref(), cursor.as_ref(), limit)
         })
@@ -321,15 +318,13 @@ fn page_domain_links(conn: &Connection, items: &[LocalMemory]) -> Result<HashMap
     }
     Ok(links)
 }
-
-#[tauri::command]
 pub async fn local_memory_browse_stats(
-    state: tauri::State<'_, TelemetryStore>,
+    state: crate::web_runtime::State<'_, TelemetryStore>,
     domain_id: String,
     memory_type: Option<String>,
 ) -> Result<LocalMemoryStats, String> {
     let store = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::web_runtime::async_runtime::spawn_blocking(move || {
         store.with_read_connection(|conn| {
             memory_stats_on_filtered(conn, browse_domain(&domain_id), memory_type.as_deref())
         })
@@ -379,11 +374,9 @@ pub(super) fn memory_stats_on_filtered(
         })
     }).map_err(|error| error.to_string())
 }
-
-#[tauri::command]
-pub async fn local_memory_user_items(state: tauri::State<'_, TelemetryStore>) -> Result<Vec<LocalMemory>, String> {
+pub async fn local_memory_user_items(state: crate::web_runtime::State<'_, TelemetryStore>) -> Result<Vec<LocalMemory>, String> {
     let store = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || store.with_read_connection(|conn| local_memory_user_items_on(conn)))
+    crate::web_runtime::async_runtime::spawn_blocking(move || store.with_read_connection(|conn| local_memory_user_items_on(conn)))
         .await.map_err(|error| error.to_string())?
 }
 

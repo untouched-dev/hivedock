@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { invoke } from '@tauri-apps/api/core'
+import { invoke } from '../lib/webBridge'
 import type { DreamHealth } from '../types/memory'
 
 type Snapshot<T> = { value: T | null; error: string | null }

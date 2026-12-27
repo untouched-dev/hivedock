@@ -99,7 +99,7 @@ fn sync_totals(run: &mut StoredRun, record: &DreamRunRecord) {
 async fn scan_one(scanner: &TelemetryStore, scan: &Scan, config: &DreamingConfig, manual: bool,
     cancel: &Arc<AtomicBool>) -> PageResult<PreparedPage> {
     let (reader, job, initial, flag) = (scanner.clone(), scan.clone(), config.clone(), cancel.clone());
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::web_runtime::async_runtime::spawn_blocking(move || {
         prepare_page(&reader, &job, &flag, || page_budget(&reader, &initial, manual, &flag))
     }).await.map_err(|e| PageError::Failed(e.to_string()))?
 }
@@ -116,7 +116,7 @@ where P: std::future::Future, R: std::future::Future {
 }
 
 pub(crate) async fn execute(
-    store: &TelemetryStore, app: &Option<tauri::AppHandle>, config: &DreamingConfig, manual: bool,
+    store: &TelemetryStore, app: &Option<crate::web_runtime::AppHandle>, config: &DreamingConfig, manual: bool,
     record: &mut DreamRunRecord, cancel: &Arc<AtomicBool>, resume: bool, reset_retries: bool,
     retry_cluster: Option<i64>,
 ) -> Result<(), String> {
@@ -175,7 +175,7 @@ pub(crate) async fn execute(
         if let Err(reason) = phase_policy(store, config, manual, cancel) { stop = Some(reason); break; }
         let previous_skips = record.skipped_clean_count;
         let (writer, job, current) = (store.clone(), scan.clone(), record.clone());
-        *record = tauri::async_runtime::spawn_blocking(move || commit_page(&writer, &job, current, page))
+        *record = crate::web_runtime::async_runtime::spawn_blocking(move || commit_page(&writer, &job, current, page))
             .await.map_err(|e| e.to_string())??;
         if let Some(run) = work.as_mut() {
             run.view.processed += record.skipped_clean_count.saturating_sub(previous_skips);

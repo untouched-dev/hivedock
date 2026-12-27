@@ -676,9 +676,9 @@ pub(super) fn scheduler_log(state: &str, detail: String) {
 /// **自动发布**（注入用文档是发布版，不发布等于没更新）。间隔可在设置页
 /// 调整，每轮 tick 现读现用，改完无需重启。所有动作都写进注入页的记录
 /// 流，前端经 `memory-layers-updated` 事件刷新。
-pub fn start_l2_l3_refresh_scheduler(app: tauri::AppHandle) {
-    use tauri::Emitter;
-    tauri::async_runtime::spawn(async move {
+pub fn start_l2_l3_refresh_scheduler(app: crate::web_runtime::AppHandle) {
+    use crate::web_runtime::Emitter;
+    crate::web_runtime::async_runtime::spawn(async move {
         tokio::time::sleep(REFRESH_STARTUP_DELAY).await;
         let mut next_l2_attempt = Instant::now();
         let mut next_l3_attempt = Instant::now();

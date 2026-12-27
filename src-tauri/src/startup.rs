@@ -46,8 +46,6 @@ impl Drop for PhaseTimer {
 pub fn phase(name: &'static str) -> PhaseTimer {
     PhaseTimer { phase: name, started: Instant::now() }
 }
-
-#[tauri::command]
 pub fn startup_frontend_ready(frontend_elapsed_ms: Option<f64>) {
     if FRONTEND_READY.get_or_init(ReadySignal::new).mark() {
         mark("frontend.shell_ready");
@@ -79,25 +77,35 @@ pub async fn wait_for_initial_usage_ready() {
 pub struct StartupOptions {
     pub page: Option<String>,
     pub lang: Option<String>,
+    #[serde(skip)]
+    pub host: Option<String>,
+    #[serde(skip)]
+    pub port: Option<u16>,
+    #[serde(skip)]
+    pub dist_dir: Option<String>,
 }
 
 pub fn parse_options<I, S>(args: I) -> StartupOptions
 where I: IntoIterator<Item = S>, S: AsRef<str> {
     let mut options = StartupOptions::default();
-    const PAGES: &[&str] = &["memory", "memory-capture", "memory-injection", "pending-memories", "organized-conversations", "skills", "published-skills", "skill-marketplace", "mcp-library", "mcp-tools", "mcp-calls", "mcp-errors", "usage", "ports", "network", "env-vars", "settings"];
+    const PAGES: &[&str] = &["memory", "memory-capture", "memory-injection", "pending-memories", "organized-conversations", "knowledge-vault", "code-graph", "skills", "published-skills", "skill-marketplace", "skill-corpus", "fleet-specs", "mcp-library", "mcp-tools", "mcp-calls", "mcp-errors", "usage", "ports", "network", "env-vars", "settings"];
     for arg in args.into_iter().skip(1) {
         let arg = arg.as_ref();
         if let Some(page) = arg.strip_prefix("--page=").filter(|page| PAGES.contains(page)) {
             options.page = Some(page.to_string());
         } else if let Some(lang) = arg.strip_prefix("--lang=").filter(|lang| matches!(*lang, "zh" | "en")) {
             options.lang = Some(lang.to_string());
+        } else if let Some(host) = arg.strip_prefix("--host=") {
+            options.host = Some(host.to_string());
+        } else if let Some(port) = arg.strip_prefix("--port=").and_then(|p| p.parse::<u16>().ok()) {
+            options.port = Some(port);
+        } else if let Some(dist) = arg.strip_prefix("--dist=") {
+            options.dist_dir = Some(dist.to_string());
         }
     }
     options
 }
-
-#[tauri::command]
-pub fn get_startup_options(state: tauri::State<'_, StartupOptions>) -> StartupOptions {
+pub fn get_startup_options(state: crate::web_runtime::State<'_, StartupOptions>) -> StartupOptions {
     state.inner().clone()
 }
 

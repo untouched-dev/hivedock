@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useState } from 'react'
-import { invoke } from '@tauri-apps/api/core'
+import { invoke } from '../../lib/webBridge'
 import { useTranslation } from 'react-i18next'
 import { AlertCircle, Archive, CheckCircle2, Clock, HardDrive, Loader2, RefreshCw, RotateCcw, ShieldCheck, Trash2 } from 'lucide-react'
 import { ErrorRecovery } from '../../components/ErrorRecovery'

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { invoke } from '@tauri-apps/api/core'
+import { invoke } from '../lib/webBridge'
 import { RefreshCw, Plus, Pencil, Trash2, AlertTriangle, Search, Variable } from 'lucide-react'
 import { ErrorRecovery } from '../components/ErrorRecovery'
 import { useConfirmDialog } from '../components/ConfirmDialog'

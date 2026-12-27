@@ -1583,15 +1583,13 @@ pub(crate) fn compact_database_on(
 // ---------------------------------------------------------------------------
 // Tauri IPC commands (explicit opt-in maintenance; never run on startup)
 // ---------------------------------------------------------------------------
-
-#[tauri::command]
 pub async fn telemetry_history_archive_preview(
-    state: tauri::State<'_, TelemetryStore>,
+    state: crate::web_runtime::State<'_, TelemetryStore>,
     retention_days: Option<u32>,
 ) -> Result<HistoryArchivePreview, String> {
     let store = state.inner().clone();
     let days = retention_days.unwrap_or(DEFAULT_RETENTION_DAYS);
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::web_runtime::async_runtime::spawn_blocking(move || {
         store.with_read_connection(|conn| {
             let root = archive_root_for_connection(conn)?;
             preview_on(conn, &root, days, chrono::Utc::now())
@@ -1600,32 +1598,28 @@ pub async fn telemetry_history_archive_preview(
     .await
     .map_err(|error| error.to_string())?
 }
-
-#[tauri::command]
 pub async fn telemetry_history_archive_run(
-    state: tauri::State<'_, TelemetryStore>,
+    state: crate::web_runtime::State<'_, TelemetryStore>,
     retention_days: Option<u32>,
     max_rows: Option<u32>,
 ) -> Result<HistoryArchiveRunReport, String> {
     let store = state.inner().clone();
     let days = retention_days.unwrap_or(DEFAULT_RETENTION_DAYS);
     let rows = max_rows.unwrap_or(DEFAULT_BATCH_ROWS);
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::web_runtime::async_runtime::spawn_blocking(move || {
         let _guard = MaintenanceGuard::try_acquire()?;
         run_archive_on_store(&store, days, rows, chrono::Utc::now())
     })
     .await
     .map_err(|error| error.to_string())?
 }
-
-#[tauri::command]
 pub async fn telemetry_history_archive_restore(
-    state: tauri::State<'_, TelemetryStore>,
+    state: crate::web_runtime::State<'_, TelemetryStore>,
     max_rows: Option<u32>,
 ) -> Result<HistoryArchiveRestoreReport, String> {
     let store = state.inner().clone();
     let rows = max_rows.unwrap_or(DEFAULT_BATCH_ROWS);
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::web_runtime::async_runtime::spawn_blocking(move || {
         let _guard = MaintenanceGuard::try_acquire()?;
         let mut conn = store
             .conn
@@ -1637,13 +1631,11 @@ pub async fn telemetry_history_archive_restore(
     .await
     .map_err(|error| error.to_string())?
 }
-
-#[tauri::command]
 pub async fn telemetry_history_archive_verify(
-    state: tauri::State<'_, TelemetryStore>,
+    state: crate::web_runtime::State<'_, TelemetryStore>,
 ) -> Result<HistoryArchiveVerifyReport, String> {
     let store = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::web_runtime::async_runtime::spawn_blocking(move || {
         store.with_read_connection(|conn| {
             let root = archive_root_for_connection(conn)?;
             verify_shards_on(conn, &root)
@@ -1652,13 +1644,11 @@ pub async fn telemetry_history_archive_verify(
     .await
     .map_err(|error| error.to_string())?
 }
-
-#[tauri::command]
 pub async fn telemetry_history_archive_reconcile_orphans(
-    state: tauri::State<'_, TelemetryStore>,
+    state: crate::web_runtime::State<'_, TelemetryStore>,
 ) -> Result<HistoryArchiveOrphanReport, String> {
     let store = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::web_runtime::async_runtime::spawn_blocking(move || {
         let _guard = MaintenanceGuard::try_acquire()?;
         let mut conn = store
             .conn
@@ -1670,13 +1660,11 @@ pub async fn telemetry_history_archive_reconcile_orphans(
     .await
     .map_err(|error| error.to_string())?
 }
-
-#[tauri::command]
 pub async fn telemetry_database_compact(
-    state: tauri::State<'_, TelemetryStore>,
+    state: crate::web_runtime::State<'_, TelemetryStore>,
 ) -> Result<DatabaseCompactReport, String> {
     let store = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::web_runtime::async_runtime::spawn_blocking(move || {
         let _guard = MaintenanceGuard::try_acquire()?;
         let report = {
             let conn = store

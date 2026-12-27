@@ -1,6 +1,4 @@
 use serde::{Deserialize, Serialize};
-#[cfg(not(windows))]
-use tauri_plugin_shell::ShellExt;
 
 const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 // Replace with the actual GitHub owner/repo before publishing
@@ -147,7 +145,6 @@ fn is_newer(a: &str, b: &str) -> bool {
 
 /// Fetch the latest release info from GitHub.
 /// Uses reqwest which is already declared in Cargo.toml.
-#[tauri::command]
 pub async fn check_for_update() -> Result<VersionInfo, String> {
     let url = format!(
         "https://api.github.com/repos/{}/releases/latest",
@@ -221,71 +218,16 @@ fn external_web_url(raw: &str) -> Result<reqwest::Url, String> {
     Ok(url)
 }
 
-/// Hand the web URL to Windows' protocol activation service from the foreground
-/// WebView's UI thread. Await acknowledgement without blocking its message loop.
-#[cfg(windows)]
-async fn launch_web_url(app: tauri::AppHandle, url: reqwest::Url) -> Result<(), String> {
-    use windows::{core::HSTRING, Foundation::Uri, System::Launcher};
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    app.run_on_main_thread(move || {
-        let pending = Uri::CreateUri(&HSTRING::from(url.as_str()))
-            .and_then(|uri| Launcher::LaunchUriAsync(&uri));
-        let _ = tx.send(pending);
-    })
-    .map_err(|_| "Browser activation could not be scheduled")?;
-    let activation_error = |e: windows::core::Error| {
-        format!(
-            "Windows browser activation failed (0x{:08X})",
-            e.code().0 as u32
-        )
-    };
-    let pending = rx
-        .await
-        .map_err(|_| "Browser activation was interrupted")?
-        .map_err(activation_error)?;
-    if pending.await.map_err(activation_error)? {
-        Ok(())
-    } else {
-        Err("Windows did not accept the web link; open it in your browser".into())
-    }
-}
-
-#[cfg(not(windows))]
-#[allow(deprecated)]
-async fn launch_web_url(app: tauri::AppHandle, url: reqwest::Url) -> Result<(), String> {
-    app.shell()
-        .open(url.as_str(), None)
-        .map_err(|e| format!("Failed to open URL: {e}"))
-}
-
+/// Server-hosted WebUI lets the browser open external URLs directly.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum WebLinkAction {
-    Opened,
-    #[cfg(windows)]
     OpenManually,
 }
 
-#[tauri::command]
-pub async fn open_external_url(
-    app: tauri::AppHandle,
-    url: String,
-) -> Result<WebLinkAction, String> {
-    let url = external_web_url(&url)?;
-    #[cfg(windows)]
-    {
-        let scheme = url.scheme().to_owned();
-        let safe = tauri::async_runtime::spawn_blocking(move || {
-            crate::windows_browser::can_activate(&scheme)
-        })
-        .await
-        .unwrap_or(false);
-        if !safe {
-            return Ok(WebLinkAction::OpenManually);
-        }
-    }
-    launch_web_url(app, url).await?;
-    Ok(WebLinkAction::Opened)
+pub async fn open_external_url(url: String) -> Result<WebLinkAction, String> {
+    let _url = external_web_url(&url)?;
+    Ok(WebLinkAction::OpenManually)
 }
 
 #[cfg(test)]
@@ -389,7 +331,6 @@ mod tests {
 }
 
 /// Return just the current app version (useful for the About panel without a network call).
-#[tauri::command]
 pub fn get_app_version() -> String {
     CURRENT_VERSION.to_string()
 }

@@ -70,10 +70,8 @@ struct CancelOnDrop(RecallBudget);
 impl Drop for CancelOnDrop {
     fn drop(&mut self) { self.0.cancel(); }
 }
-
-#[tauri::command]
 pub async fn memory_retrieval_search(
-    telemetry: tauri::State<'_, TelemetryStore>, arguments: Value, budget_ms: Option<u64>,
+    telemetry: crate::web_runtime::State<'_, TelemetryStore>, arguments: Value, budget_ms: Option<u64>,
 ) -> Result<Value, String> {
     let store = telemetry.inner().clone();
     // Historical HTTP queries keep their original shorter deadline when rerun
@@ -81,7 +79,7 @@ pub async fn memory_retrieval_search(
     let budget_ms = budget_ms.unwrap_or(DEFAULT_BUDGET_MS).min(DEFAULT_BUDGET_MS);
     let budget = RecallBudget::new(Duration::from_millis(budget_ms));
     let _cancel_on_drop = CancelOnDrop(budget.clone());
-    tauri::async_runtime::spawn_blocking(move || recall_with_budget(&store, &arguments, budget_ms, &budget, "desktop"))
+    crate::web_runtime::async_runtime::spawn_blocking(move || recall_with_budget(&store, &arguments, budget_ms, &budget, "desktop"))
         .await.map_err(|_| "memory retrieval task failed".to_string())?
 }
 
@@ -163,7 +161,7 @@ fn recall_in_environment(
             confidence: None, fallback: Some(fallback.into()),
         }
     } else if auto_route && route_duration.is_zero() { route_fallback() } else {
-        tauri::async_runtime::block_on(async {
+        crate::web_runtime::async_runtime::block_on(async {
             let route = async {
                 let timeout_ms = Some(route_duration.as_millis().max(1) as u64);
                 match environment {

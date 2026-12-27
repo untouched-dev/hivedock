@@ -175,25 +175,21 @@ impl TelemetryStore {
         }
     }
 }
-
-#[tauri::command]
 pub(crate) async fn memory_recall_trace_list(
-    telemetry: tauri::State<'_, TelemetryStore>,
+    telemetry: crate::web_runtime::State<'_, TelemetryStore>,
     limit: Option<u32>,
 ) -> Result<Vec<RecallTraceSummary>, String> {
     let store = telemetry.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::web_runtime::async_runtime::spawn_blocking(move || {
         store.with_read_connection(|conn| list_on(conn, limit))
     }).await.map_err(|_| "recall trace list task failed".to_string())?
 }
-
-#[tauri::command]
 pub(crate) async fn memory_recall_trace_get(
-    telemetry: tauri::State<'_, TelemetryStore>,
+    telemetry: crate::web_runtime::State<'_, TelemetryStore>,
     request_id: String,
 ) -> Result<Option<RecallTraceDetail>, String> {
     let store = telemetry.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::web_runtime::async_runtime::spawn_blocking(move || {
         store.with_read_connection(|conn| get_on(conn, &request_id))
     }).await.map_err(|_| "recall trace detail task failed".to_string())?
 }

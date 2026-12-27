@@ -8,7 +8,7 @@
 //!     条件写回，冲突仍在本地按对象裁决。
 
 use serde::{Deserialize, Serialize};
-use tauri::{Emitter, State};
+use crate::web_runtime::{Emitter, State};
 
 use crate::telemetry_store::{CloudMemoryDomainLink, CloudSyncConflict, TelemetryStore};
 use crate::vault_remote::{RemoteConfig, RemoteKind};
@@ -460,13 +460,11 @@ fn http_client() -> reqwest::blocking::Client {
 }
 
 // ---------- Tauri 命令 ----------
-
-#[tauri::command]
 pub async fn cloud_vault_get_settings(
     telemetry: State<'_, TelemetryStore>,
 ) -> Result<CloudVaultSettingsView, String> {
     let store = telemetry.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::web_runtime::async_runtime::spawn_blocking(move || {
         let config = vault_config(&store)?;
         Ok(CloudVaultSettingsView {
             kind: config.remote.kind.as_str().to_string(),
@@ -551,7 +549,7 @@ async fn load_mobile_credentials_with_client(
 ) -> Result<CloudMobileCredentials, String> {
     let read_store = store.clone();
     let (base_url, pat, stored_id, stored_secret, mut creds) =
-        tauri::async_runtime::spawn_blocking(move || {
+        crate::web_runtime::async_runtime::spawn_blocking(move || {
             let config = vault_config(&read_store)?;
             let base_url = if config.remote.kind == RemoteKind::Server {
                 normalized_mcp_base(&config.remote.url)
@@ -594,7 +592,7 @@ async fn load_mobile_credentials_with_client(
             }
             if !updates.is_empty() {
                 let write_store = store.clone();
-                let _ = tauri::async_runtime::spawn_blocking(move || {
+                let _ = crate::web_runtime::async_runtime::spawn_blocking(move || {
                     for (key, plain) in updates {
                         if let Ok(sealed) = crate::llm::encrypt_api_key(&plain) {
                             let _ = write_store.app_setting_set(key, &sealed);
@@ -607,8 +605,6 @@ async fn load_mobile_credentials_with_client(
     }
     Ok(creds)
 }
-
-#[tauri::command]
 pub async fn cloud_vault_get_mobile_credentials(
     telemetry: State<'_, TelemetryStore>,
 ) -> Result<CloudMobileCredentials, String> {
@@ -714,8 +710,6 @@ fn mcp_settings_updates(
     }
     Ok(fields)
 }
-
-#[tauri::command]
 pub fn cloud_vault_save_settings(
     telemetry: State<'_, TelemetryStore>,
     kind: Option<String>,
@@ -1543,7 +1537,7 @@ pub(crate) async fn probe_cloud_vault(
         || overrides.mcp_pat.is_some();
 
     let cfg_store = store.clone();
-    let (stored_cfg, baidu_ready) = tauri::async_runtime::spawn_blocking(move || {
+    let (stored_cfg, baidu_ready) = crate::web_runtime::async_runtime::spawn_blocking(move || {
         let cfg = vault_config(&cfg_store)?;
         let baidu_ready = if !has_override && cfg.remote.kind == RemoteKind::Baidu {
             crate::baidu_gateway::setup()?.ready
@@ -1696,7 +1690,7 @@ pub(crate) async fn probe_cloud_vault(
     if config.kind != RemoteKind::Server {
         let kind = config.kind;
         let start = std::time::Instant::now();
-        let probe_res = tauri::async_runtime::spawn_blocking(move || {
+        let probe_res = crate::web_runtime::async_runtime::spawn_blocking(move || {
             crate::vault_remote::open(&config)?.probe()
         })
         .await
@@ -1992,8 +1986,6 @@ pub(crate) async fn probe_cloud_vault(
     result.cloud_mcp_decrypt_ok = cloud_mcp_decrypt_ok;
     Ok(result)
 }
-
-#[tauri::command]
 pub async fn cloud_vault_probe(
     telemetry: State<'_, TelemetryStore>,
     kind: Option<String>,
@@ -2027,8 +2019,6 @@ pub async fn cloud_vault_probe(
     )
     .await
 }
-
-#[tauri::command]
 pub async fn cloud_vault_test_connection(
     telemetry: State<'_, TelemetryStore>,
     kind: Option<String>,
@@ -2099,12 +2089,10 @@ async fn nudge_external_mcp_upstream_sync(store: &TelemetryStore) {
         .send()
         .await;
 }
-
-#[tauri::command]
-pub async fn cloud_vault_sync(app: tauri::AppHandle) -> Result<CloudSyncReport, String> {
+pub async fn cloud_vault_sync(app: crate::web_runtime::AppHandle) -> Result<CloudSyncReport, String> {
     let store = crate::telemetry_store::shared_store().ok_or("telemetry store 未初始化")?;
     let nudge_store = store.clone();
-    let result = tauri::async_runtime::spawn_blocking(move || run_sync(&store))
+    let result = crate::web_runtime::async_runtime::spawn_blocking(move || run_sync(&store))
         .await
         .map_err(|e| e.to_string())?;
     if matches!(&result, Ok(report) if report.pushed > 0) {
@@ -2114,30 +2102,25 @@ pub async fn cloud_vault_sync(app: tauri::AppHandle) -> Result<CloudSyncReport, 
     let _ = app.emit("telemetry-updated", ());
     result
 }
-
-#[tauri::command]
-pub async fn cloud_vault_pull(app: tauri::AppHandle) -> Result<CloudSyncReport, String> {
+pub async fn cloud_vault_pull(app: crate::web_runtime::AppHandle) -> Result<CloudSyncReport, String> {
     let store = crate::telemetry_store::shared_store().ok_or("telemetry store 未初始化")?;
-    let result = tauri::async_runtime::spawn_blocking(move || run_pull_only(&store))
+    let result = crate::web_runtime::async_runtime::spawn_blocking(move || run_pull_only(&store))
         .await
         .map_err(|e| e.to_string())?;
     let _ = app.emit("telemetry-updated", ());
     result
 }
-
-#[tauri::command]
 pub async fn cloud_vault_list_conflicts(
     telemetry: State<'_, TelemetryStore>,
 ) -> Result<Vec<CloudSyncConflict>, String> {
     let store = telemetry.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || store.cloud_sync_conflicts())
+    crate::web_runtime::async_runtime::spawn_blocking(move || store.cloud_sync_conflicts())
         .await.map_err(|error| error.to_string())?
 }
 
 /// Resolving is deliberately local and deterministic: it applies the selected
 /// version to this device, anchors the CAS watermark at the remote revision,
 /// and leaves the next regular sync to publish the selected local/merged copy.
-#[tauri::command]
 pub fn cloud_vault_resolve_conflict(
     telemetry: State<'_, TelemetryStore>,
     object_key: String,
@@ -2271,13 +2254,11 @@ pub fn cloud_vault_resolve_conflict(
     }
     telemetry.cloud_sync_conflict_delete(&object_key)
 }
-
-#[tauri::command]
 pub async fn cloud_vault_status(
     telemetry: State<'_, TelemetryStore>,
 ) -> Result<CloudVaultStatus, String> {
     let store = telemetry.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::web_runtime::async_runtime::spawn_blocking(move || {
         let config = vault_config(&store)?;
         let enabled = config.enabled;
         let target_ready = if config.remote.kind == RemoteKind::Baidu {
@@ -2322,8 +2303,8 @@ pub async fn cloud_vault_status(
 
 /// 定时同步调度：每分钟检查一次设置（改设置无需重启），
 /// 到期则触发一轮完整推拉。失败静默，下个周期重试。
-pub fn start_cloud_sync_scheduler(app: tauri::AppHandle) {
-    tauri::async_runtime::spawn(async move {
+pub fn start_cloud_sync_scheduler(app: crate::web_runtime::AppHandle) {
+    crate::web_runtime::async_runtime::spawn(async move {
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(60)).await;
             let Some(store) = crate::telemetry_store::shared_store() else {
@@ -2348,7 +2329,7 @@ pub fn start_cloud_sync_scheduler(app: tauri::AppHandle) {
             }
             let _ = store.app_setting_set(SETTING_LAST_AUTO_SYNC, &now.to_rfc3339());
             let task_store = store.clone();
-            let result = tauri::async_runtime::spawn_blocking(move || run_sync(&task_store)).await;
+            let result = crate::web_runtime::async_runtime::spawn_blocking(move || run_sync(&task_store)).await;
             // A push can fail after some local imports committed. Revalidate on
             // that path, but don't discard a paged view for a clean no-op sync.
             if !matches!(result, Ok(Ok(ref report)) if report.pulled == 0 && report.errors.is_empty()) {

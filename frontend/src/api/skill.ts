@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core'
+import { invoke } from '../lib/webBridge'
 import type { SkillAdoptResult, SkillDocument, SkillDriftFile, SkillItem, SkillPublishedDrift, SkillPublishResult, SkillSyncPreview, SkillUninstallReport } from '../types/skill'
 
 export const skillApi = {

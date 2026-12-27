@@ -1478,7 +1478,7 @@ fn embed_query_with_budget(
     config: &Config, query: &str, dimension: usize, budget: &RecallBudget,
     connect_limit: Duration, detailed_timeouts: bool,
 ) -> Result<Vec<f32>, String> {
-    tauri::async_runtime::block_on(async {
+    crate::web_runtime::async_runtime::block_on(async {
         let remaining = budget.remaining()?;
         let client = async_client_builder(config)
             .connect_timeout(remaining.min(connect_limit)).timeout(remaining)

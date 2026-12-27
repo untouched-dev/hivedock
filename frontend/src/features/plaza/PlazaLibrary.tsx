@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
-import { save } from '@tauri-apps/plugin-dialog'
+import { save } from '../../lib/webDialog'
 import { useTranslation } from 'react-i18next'
 import {
   BookmarkCheck,

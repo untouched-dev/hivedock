@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { invoke } from '@tauri-apps/api/core'
+import { invoke } from '../lib/webBridge'
 import { subscribeDreaming } from '../lib/dreamingUpdates'
 import { useTranslation } from 'react-i18next'
 import { ChevronRight, Moon } from 'lucide-react'

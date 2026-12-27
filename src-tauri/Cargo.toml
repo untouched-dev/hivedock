@@ -1,23 +1,20 @@
 [package]
 name = "agent-manager"
 version = "2.6.0"
-description = "Local memory, Skill and MCP management workspace"
+description = "Server-hosted local memory, SkillCorpus, Skill and MCP management WebUI"
 authors = ["you"]
 edition = "2021"
 default-run = "hivedock"
 
-[package.metadata.tauri]
-bundle-identifier = "com.hivedock.desktop"
-
 [lib]
 name = "agent_manager_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [[bin]]
 name = "hivedock"
 path = "src/main.rs"
 
-# Observed stdio relay sidecar: survives GUI app exit because it is a
+# Observed stdio relay sidecar: survives server exit because it is a
 # separate, hash-installed executable (see mcp-launcher/src/installation.rs).
 [[bin]]
 name = "mcp-relay"
@@ -27,15 +24,10 @@ path = "src/bin/mcp-relay.rs"
 name = "export-vault"
 path = "src/bin/export-vault.rs"
 
-[build-dependencies]
-tauri-build = { version = "2", features = [] }
-
 [dependencies]
-tauri = { version = "2", features = ["unstable", "tray-icon"] }
-tauri-plugin-shell = "2"
-tauri-plugin-fs = "2"
-tauri-plugin-http = "2"
-tauri-plugin-dialog = "2"
+axum = { version = "0.7", features = ["multipart"] }
+tower-http = { version = "0.5", features = ["fs", "cors"] }
+regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 encoding_rs = "0.8"
@@ -67,9 +59,6 @@ tempfile = "3"
 sysinfo = "0.37.2"
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.61", features = ["Foundation", "System", "Win32_UI_Shell"] }
-# The windows crate leaves the IntoFuture implementation for WinRT operations opt-in.
-windows-future = { version = "0.2", features = ["std"] }
 winreg = "0.55"
 windows-sys = { version = "0.60", features = [
   "Win32_UI_WindowsAndMessaging",
@@ -89,8 +78,5 @@ lto = true
 opt-level = "s"
 strip = true
 
-# 调试构建只优化依赖：内置 SQLite（C 代码）、serde_json、sha2 等在 -O0 下
-# 面对 GB 级转录和数 GB 账本会慢一个数量级。本 crate 仍按调试模式编译，
-# 增量编译速度和断点调试不受影响；切换后首次构建会重新编译全部依赖一次。
 [profile.dev.package."*"]
 opt-level = 2

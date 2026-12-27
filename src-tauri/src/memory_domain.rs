@@ -188,20 +188,16 @@ fn config_status(config: &MemoryDomainConfig) -> MemoryDomainConfigStatus {
         proxy: config.proxy.redacted(),
     }
 }
-
-#[tauri::command]
 pub async fn memory_domain_config_get() -> Result<MemoryDomainConfigStatus, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::web_runtime::async_runtime::spawn_blocking(move || {
         let store = domain_store()?;
         Ok(config_status(&load_config(&store)?))
     }).await.map_err(|error| error.to_string())?
 }
-
-#[tauri::command]
 pub async fn memory_domain_config_set(
     update: MemoryDomainConfigUpdate,
 ) -> Result<MemoryDomainConfigStatus, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::web_runtime::async_runtime::spawn_blocking(move || {
         let store = domain_store()?;
         let current = load_config(&store)?;
         let api_key = if update.clear_api_key {
@@ -667,8 +663,6 @@ async fn test_decision_client_async(client: &DecisionClient) -> Result<MemoryDom
     }
     system_one_test_async(client, options).await
 }
-
-#[tauri::command]
 pub async fn memory_domain_config_test() -> Result<MemoryDomainTestResult, String> {
     let store = domain_store()?;
     let config = load_config(&store)?;
@@ -1104,10 +1098,8 @@ pub struct MemoryDomainUpsertInput {
     pub aliases: Vec<String>,
     pub enabled: bool,
 }
-
-#[tauri::command]
 pub async fn memory_domain_upsert(input: MemoryDomainUpsertInput) -> Result<MemoryDomain, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::web_runtime::async_runtime::spawn_blocking(move || {
         let name = input.name.trim();
         if name.is_empty() || name.chars().count() > 80 {
             return Err("主题名称需为 1–80 个字符".into());
@@ -1136,10 +1128,8 @@ pub async fn memory_domain_upsert(input: MemoryDomainUpsertInput) -> Result<Memo
         )
     }).await.map_err(|error| error.to_string())?
 }
-
-#[tauri::command]
 pub async fn memory_domain_delete(id: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::web_runtime::async_runtime::spawn_blocking(move || {
         if id.trim().is_empty() {
             return Err("主题 ID 不能为空".into());
         }
@@ -1184,9 +1174,8 @@ fn classification_status_with_store(store: &TelemetryStore) -> Result<MemoryDoma
 
 /// Read persisted progress without calling the decision model. The page can
 /// reconstruct its queue after an interruption, including partially saved batches.
-#[tauri::command]
 pub async fn memory_domain_classification_status() -> Result<MemoryDomainClassificationStatus, String> {
-    tauri::async_runtime::spawn_blocking(move || classification_status_with_store(&domain_store()?))
+    crate::web_runtime::async_runtime::spawn_blocking(move || classification_status_with_store(&domain_store()?))
         .await.map_err(|error| error.to_string())?
 }
 
@@ -1200,7 +1189,7 @@ async fn save_classification_async(
     let store = store.clone();
     let item = item.clone();
     let assignments = assignments.to_vec();
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::web_runtime::async_runtime::spawn_blocking(move || {
         store.save_memory_domain_classification(&item, &assignments)
     }).await.map_err(|error| format!("分类保存任务执行失败：{error}"))?
 }
@@ -1208,7 +1197,7 @@ async fn save_classification_async(
 async fn tag_one_batch_with_store(store: &TelemetryStore, items: &[LocalMemorySnapshot]) -> Result<usize, String> {
     let completed = {
         let store = store.clone();
-        tauri::async_runtime::spawn_blocking(move || store.completed_memory_domain_classification_ids())
+        crate::web_runtime::async_runtime::spawn_blocking(move || store.completed_memory_domain_classification_ids())
             .await.map_err(|error| format!("读取分类进度失败：{error}"))??
     };
     let pending = items.iter()
@@ -1219,7 +1208,7 @@ async fn tag_one_batch_with_store(store: &TelemetryStore, items: &[LocalMemorySn
     }
     let (config, client, domains) = {
         let store = store.clone();
-        tauri::async_runtime::spawn_blocking(move || -> Result<_, String> {
+        crate::web_runtime::async_runtime::spawn_blocking(move || -> Result<_, String> {
             let config = load_config(&store)?;
             let client = DecisionClient::new(config.clone(), &store)?;
             // 「广场获取」是来源标签，只由安装广场卡片时写入，不能被决策模型打到普通记忆上。
@@ -1252,7 +1241,6 @@ async fn tag_one_batch_with_store(store: &TelemetryStore, items: &[LocalMemorySn
 /// Classify one bounded set of L1 memories. Queue ids may have disappeared or
 /// become ineligible since the caller read progress; skip those and keep working.
 /// Saved checkpoints make retries idempotent for unchanged memories.
-#[tauri::command]
 pub async fn memory_domain_classify_batch(
     memory_ids: Vec<String>,
 ) -> Result<MemoryDomainClassifyBatchResult, String> {
@@ -1278,7 +1266,7 @@ async fn classify_batch_with_store(
     let items = {
         let store = store.clone();
         let ids = memory_ids.to_vec();
-        tauri::async_runtime::spawn_blocking(move || -> Result<Vec<LocalMemorySnapshot>, String> {
+        crate::web_runtime::async_runtime::spawn_blocking(move || -> Result<Vec<LocalMemorySnapshot>, String> {
             let manual_ids = store.memory_ids_with_manual_domains()?;
             let durable = store.local_l1_memory_snapshot()?.into_iter()
                 .filter(|item| !crate::telemetry_store::is_plaza_memory_id(&item.id) && !manual_ids.contains(&item.id))
@@ -1308,7 +1296,7 @@ pub(crate) async fn classify_single_memory_best_effort(
     }
     let (config, client, domains) = {
         let store = store.clone();
-        tauri::async_runtime::spawn_blocking(move || {
+        crate::web_runtime::async_runtime::spawn_blocking(move || {
             let config = load_config(&store).ok()?;
             if !config.enabled {
                 return None;
@@ -1357,14 +1345,12 @@ pub(crate) fn spawn_best_effort_domain_classify(store: TelemetryStore, item: Loc
                 let _ = save_classification_async(&store, &item, &assignments).await;
             }
         });
-    } else if let Some(assignments) = tauri::async_runtime::block_on(
+    } else if let Some(assignments) = crate::web_runtime::async_runtime::block_on(
         classify_single_memory_best_effort(&store, &item, 1_500),
     ) {
         let _ = store.save_memory_domain_classification(&item, &assignments);
     }
 }
-
-#[tauri::command]
 pub async fn memory_domain_classify_snapshot_ids(
     snapshot_ids: Vec<String>,
 ) -> Result<MemoryDomainClassifyBatchResult, String> {
@@ -1385,13 +1371,11 @@ pub async fn memory_domain_classify_snapshot_ids(
     }
     memory_domain_classify_batch(ids).await
 }
-
-#[tauri::command]
 pub async fn memory_domain_links_map(
-    store: tauri::State<'_, crate::telemetry_store::TelemetryStore>,
+    store: crate::web_runtime::State<'_, crate::telemetry_store::TelemetryStore>,
 ) -> Result<HashMap<String, Vec<String>>, String> {
     let store = store.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || store.with_read_connection(|conn| {
+    crate::web_runtime::async_runtime::spawn_blocking(move || store.with_read_connection(|conn| {
     let mut statement = conn.prepare(
         "SELECT memory_id, domain_id FROM local_memory_domains ORDER BY memory_id, weight DESC",
     ).map_err(|e| e.to_string())?;
@@ -1409,10 +1393,8 @@ pub async fn memory_domain_links_map(
     Ok(map)
     })).await.map_err(|error| error.to_string())?
 }
-
-#[tauri::command]
 pub async fn memory_domain_list() -> Result<Vec<crate::telemetry_store::MemoryDomain>, String> {
-    tauri::async_runtime::spawn_blocking(|| domain_store()?.memory_domains())
+    crate::web_runtime::async_runtime::spawn_blocking(|| domain_store()?.memory_domains())
         .await.map_err(|error| error.to_string())?
 }
 
@@ -1559,7 +1541,7 @@ mod tests {
         }))));
         let store = TelemetryStore::in_memory();
         store.app_setting_set(JEV_CONFIG_SETTING_KEY, &decision_config("jev", endpoint)).unwrap();
-        let route = tauri::async_runtime::block_on(route_query_async(
+        let route = crate::web_runtime::async_runtime::block_on(route_query_async(
             &store, "Organize reusable project workflows", None, "auto", Some(2_500),
         )).unwrap();
         assert_eq!(route.active_domains, ["work"]);
@@ -1587,7 +1569,7 @@ mod tests {
         let store = TelemetryStore::in_memory();
         store.app_setting_set(JEV_CONFIG_SETTING_KEY, &decision_config("jev", endpoint)).unwrap();
         let started = std::time::Instant::now();
-        let route = tauri::async_runtime::block_on(route_query_async(
+        let route = crate::web_runtime::async_runtime::block_on(route_query_async(
             &store, "test query", None, "auto", Some(100),
         )).unwrap();
         assert!(route.active_domains.is_empty());
@@ -1602,7 +1584,7 @@ mod tests {
             "message": { "content": "{\"domains\":[{\"id\":\"work\",\"probability\":0.9}],\"confidence\":0.9}" }
         }))));
         let client = DecisionClient::new(decision_config("ollama", endpoint), &TelemetryStore::in_memory()).unwrap();
-        let response = tauri::async_runtime::block_on(client.ollama_chat_async(
+        let response = crate::web_runtime::async_runtime::block_on(client.ollama_chat_async(
             "query".into(),
             "Return JSON".into(),
             DecisionRequestOptions { timeout_override: Some(Duration::from_secs(2)), ..Default::default() },
@@ -1630,17 +1612,17 @@ mod tests {
         store.app_setting_set(JEV_CONFIG_SETTING_KEY, &config).unwrap();
 
         let client = DecisionClient::new(config, &store).unwrap();
-        let tested = tauri::async_runtime::block_on(test_decision_client_async(&client)).unwrap();
+        let tested = crate::web_runtime::async_runtime::block_on(test_decision_client_async(&client)).unwrap();
         assert_eq!(tested.model, "clef-flash:latest");
         assert!((tested.probability - 0.96).abs() < 1e-6);
 
-        let route = tauri::async_runtime::block_on(route_query_async(
+        let route = crate::web_runtime::async_runtime::block_on(route_query_async(
             &store, "算法面试准备", None, "auto", Some(2_500),
         )).unwrap();
         assert_eq!(route.active_domains, ["job_search"]);
         assert!(route.fallback.is_none());
 
-        let batch = tauri::async_runtime::block_on(classify_batch_with_store(
+        let batch = crate::web_runtime::async_runtime::block_on(classify_batch_with_store(
             &store, &["first".into()],
         )).unwrap();
         assert_eq!((batch.total, batch.processed), (1, 1));
@@ -1675,11 +1657,11 @@ mod tests {
         store.app_setting_set(JEV_CONFIG_SETTING_KEY, &config).unwrap();
 
         let client = DecisionClient::new(config, &store).unwrap();
-        let tested = tauri::async_runtime::block_on(test_decision_client_async(&client)).unwrap();
+        let tested = crate::web_runtime::async_runtime::block_on(test_decision_client_async(&client)).unwrap();
         assert_eq!(tested.model, "clef-flash:latest");
         assert!((tested.probability - 0.92).abs() < 1e-6);
 
-        let route = tauri::async_runtime::block_on(route_query_async(
+        let route = crate::web_runtime::async_runtime::block_on(route_query_async(
             &store, "项目排期", None, "auto", Some(2_500),
         )).unwrap();
         assert_eq!(route.active_domains, ["work"]);
@@ -1707,7 +1689,7 @@ mod tests {
         config.model = "minicpm5-2b:latest".into();
         let client = DecisionClient::new(config, &store).unwrap();
 
-        let tested = tauri::async_runtime::block_on(test_decision_client_async(&client)).unwrap();
+        let tested = crate::web_runtime::async_runtime::block_on(test_decision_client_async(&client)).unwrap();
         assert_eq!(tested.model, "minicpm5-2b:latest");
         assert!((tested.probability - 0.88).abs() < 1e-6);
 
@@ -1767,7 +1749,7 @@ mod tests {
         ).unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].id, "job");
-        assert!(tauri::async_runtime::block_on(route_query_async(&store, "任意查询", None, "off", None))
+        assert!(crate::web_runtime::async_runtime::block_on(route_query_async(&store, "任意查询", None, "off", None))
             .unwrap().active_domains.is_empty());
     }
 
@@ -1820,10 +1802,10 @@ mod tests {
         store.save_memory_domain_classification(&first, &[]).unwrap();
         // Model configuration is disabled in this store. A saved item must skip
         // the model entirely; a following unfinished item fails without undoing it.
-        assert_eq!(tauri::async_runtime::block_on(tag_one_batch_with_store(
+        assert_eq!(crate::web_runtime::async_runtime::block_on(tag_one_batch_with_store(
             &store, std::slice::from_ref(&first),
         )).unwrap(), 0);
-        assert!(tauri::async_runtime::block_on(tag_one_batch_with_store(
+        assert!(crate::web_runtime::async_runtime::block_on(tag_one_batch_with_store(
             &store, &[first, second],
         )).is_err());
         let status = classification_status_with_store(&store.clone()).unwrap();
@@ -1862,7 +1844,7 @@ mod tests {
             (200, json!({ "message": { "content": "{\"domains\":[]}" } })),
         ]);
         store.app_setting_set(JEV_CONFIG_SETTING_KEY, &decision_config("ollama", endpoint)).unwrap();
-        let result = tauri::async_runtime::block_on(classify_batch_with_store(
+        let result = crate::web_runtime::async_runtime::block_on(classify_batch_with_store(
             &store, &["missing".into(), "second".into(), "third".into(), "first".into()],
         )).unwrap();
         assert_eq!((result.total, result.processed), (1, 1));
@@ -1881,7 +1863,7 @@ mod tests {
         let store = classification_test_store();
         store.delete_local_l1_memory("first").unwrap();
         // Model configuration is disabled. A stale-only queue must still succeed.
-        let result = tauri::async_runtime::block_on(classify_batch_with_store(
+        let result = crate::web_runtime::async_runtime::block_on(classify_batch_with_store(
             &store, &["first".into(), "missing".into()],
         )).unwrap();
         assert_eq!((result.total, result.processed), (0, 0));
@@ -2058,7 +2040,7 @@ mod tests {
         config.timeout_ms = 250;
         store.app_setting_set(JEV_CONFIG_SETTING_KEY, &config).unwrap();
 
-        let batch = tauri::async_runtime::block_on(classify_batch_with_store(
+        let batch = crate::web_runtime::async_runtime::block_on(classify_batch_with_store(
             &store, &["first".into()],
         )).unwrap();
         assert_eq!((batch.total, batch.processed), (1, 1));
@@ -2073,7 +2055,7 @@ mod tests {
         ]);
         let jev_store = classification_test_store();
         jev_store.app_setting_set(JEV_CONFIG_SETTING_KEY, &decision_config("jev", jev_endpoint)).unwrap();
-        let jev_batch = tauri::async_runtime::block_on(classify_batch_with_store(
+        let jev_batch = crate::web_runtime::async_runtime::block_on(classify_batch_with_store(
             &jev_store, &["first".into()],
         )).unwrap();
         assert_eq!((jev_batch.total, jev_batch.processed), (1, 1));
@@ -2101,7 +2083,7 @@ mod tests {
         let warmer = DecisionClient::new(config, &store).unwrap();
         warmer.mark_ollama_warm();
 
-        let batch = tauri::async_runtime::block_on(classify_batch_with_store(
+        let batch = crate::web_runtime::async_runtime::block_on(classify_batch_with_store(
             &store, &["first".into()],
         )).unwrap();
         assert_eq!((batch.total, batch.processed), (1, 1));
@@ -2126,7 +2108,7 @@ mod tests {
         store.app_setting_set(JEV_CONFIG_SETTING_KEY, &config).unwrap();
 
         let started = std::time::Instant::now();
-        let route = tauri::async_runtime::block_on(route_query_async(
+        let route = crate::web_runtime::async_runtime::block_on(route_query_async(
             &store, "test query", None, "auto", Some(100),
         )).unwrap();
         assert!(route.active_domains.is_empty());

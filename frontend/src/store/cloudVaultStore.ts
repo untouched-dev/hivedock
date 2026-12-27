@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core'
+import { invoke } from '../lib/webBridge'
 import { create } from 'zustand'
 import { useShallow } from 'zustand/react/shallow'
 

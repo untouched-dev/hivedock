@@ -990,7 +990,7 @@ where
     F: FnOnce(&mut StoredRun) -> Result<T, String> + Send + 'static,
 {
     let mut run = slot.take().ok_or("精炼任务状态不可用")?;
-    let (run, result) = tauri::async_runtime::spawn_blocking(move || {
+    let (run, result) = crate::web_runtime::async_runtime::spawn_blocking(move || {
         let result = work(&mut run);
         (run, result)
     }).await.map_err(|error| format!("精炼后台任务失败：{error}"))?;
@@ -1300,7 +1300,7 @@ async fn analyze(store: &TelemetryStore, slot: &mut Option<StoredRun>, cancel: &
             let semantic_budget = crate::memory_backend::REFINEMENT_SEMANTIC_BUDGET;
             let search_budget = crate::memory_retrieval::RecallBudget::new(semantic_budget);
             let worker_budget = search_budget.clone();
-            let search = tauri::async_runtime::spawn_blocking(move || {
+            let search = crate::web_runtime::async_runtime::spawn_blocking(move || {
                 crate::memory_backend::refinement_semantic_neighbours(&search_store, &query_id, &query, domains.as_deref(), &worker_budget)
             });
             let neighbours = tokio::select! {
@@ -1368,7 +1368,7 @@ fn activate(store: TelemetryStore, mut run: StoredRun, create: bool) -> Result<R
     let view = run.view.clone();
     let run_id = run.view.id.clone();
     *active = Some((run_id.clone(), cancel.clone()));
-    tauri::async_runtime::spawn(async move {
+    crate::web_runtime::async_runtime::spawn(async move {
         let _active_guard = ActiveGuard(run_id);
         let mut slot = Some(run);
         let result = analyze(&store, &mut slot, &cancel).await;
@@ -1401,13 +1401,11 @@ where
     T: Send + 'static,
     F: FnOnce() -> Result<T, String> + Send + 'static,
 {
-    tauri::async_runtime::spawn_blocking(work).await
+    crate::web_runtime::async_runtime::spawn_blocking(work).await
         .map_err(|error| format!("精炼后台任务失败：{error}"))?
 }
-
-#[tauri::command]
 pub async fn memory_refinement_start(
-    telemetry: tauri::State<'_, TelemetryStore>, domain_id: Option<String>, incremental: bool,
+    telemetry: crate::web_runtime::State<'_, TelemetryStore>, domain_id: Option<String>, incremental: bool,
 ) -> Result<RefinementRun, String> {
     let store = telemetry.inner().clone();
     refinement_io(move || {
@@ -1416,9 +1414,7 @@ pub async fn memory_refinement_start(
         activate(store, run, true)
     }).await
 }
-
-#[tauri::command]
-pub async fn memory_refinement_list(telemetry: tauri::State<'_, TelemetryStore>) -> Result<Vec<RefinementRun>, String> {
+pub async fn memory_refinement_list(telemetry: crate::web_runtime::State<'_, TelemetryStore>) -> Result<Vec<RefinementRun>, String> {
     let store = telemetry.inner().clone();
     refinement_io(move || {
         let (active_id, active_cancelling) = {
@@ -1441,10 +1437,8 @@ pub async fn memory_refinement_list(telemetry: tauri::State<'_, TelemetryStore>)
         Ok(history)
     }).await
 }
-
-#[tauri::command]
 pub async fn memory_refinement_history_snapshot(
-    telemetry: tauri::State<'_, TelemetryStore>,
+    telemetry: crate::web_runtime::State<'_, TelemetryStore>,
 ) -> Result<RefinementHistorySnapshot, String> {
     let store = telemetry.inner().clone();
     refinement_io(move || {
@@ -1455,10 +1449,8 @@ pub async fn memory_refinement_history_snapshot(
         store.refinement_history_snapshot()
     }).await
 }
-
-#[tauri::command]
 pub async fn memory_refinement_clear(
-    telemetry: tauri::State<'_, TelemetryStore>, expected_revision: String,
+    telemetry: crate::web_runtime::State<'_, TelemetryStore>, expected_revision: String,
 ) -> Result<usize, String> {
     let store = telemetry.inner().clone();
     refinement_io(move || {
@@ -1469,10 +1461,8 @@ pub async fn memory_refinement_clear(
         store.refinement_clear(&expected_revision)
     }).await
 }
-
-#[tauri::command]
 pub async fn memory_refinement_forget(
-    telemetry: tauri::State<'_, TelemetryStore>, run_id: String, expected_updated_at: String,
+    telemetry: crate::web_runtime::State<'_, TelemetryStore>, run_id: String, expected_updated_at: String,
 ) -> Result<(), String> {
     let store = telemetry.inner().clone();
     refinement_io(move || {
@@ -1491,9 +1481,7 @@ pub async fn memory_refinement_forget(
         Ok(())
     }).await
 }
-
-#[tauri::command]
-pub async fn memory_refinement_get(telemetry: tauri::State<'_, TelemetryStore>, run_id: String) -> Result<RefinementRun, String> {
+pub async fn memory_refinement_get(telemetry: crate::web_runtime::State<'_, TelemetryStore>, run_id: String) -> Result<RefinementRun, String> {
     let store = telemetry.inner().clone();
     refinement_io(move || {
         let mut view = store.refinement_view(&run_id)?;
@@ -1509,9 +1497,7 @@ pub async fn memory_refinement_get(telemetry: tauri::State<'_, TelemetryStore>, 
         Ok(view)
     }).await
 }
-
-#[tauri::command]
-pub async fn memory_refinement_resume(telemetry: tauri::State<'_, TelemetryStore>, run_id: String) -> Result<RefinementRun, String> {
+pub async fn memory_refinement_resume(telemetry: crate::web_runtime::State<'_, TelemetryStore>, run_id: String) -> Result<RefinementRun, String> {
     let store = telemetry.inner().clone();
     refinement_io(move || {
         ensure_idle(&run_id)?;
@@ -1524,9 +1510,7 @@ pub async fn memory_refinement_resume(telemetry: tauri::State<'_, TelemetryStore
         activate(store, run, false)
     }).await
 }
-
-#[tauri::command]
-pub async fn memory_refinement_cancel(telemetry: tauri::State<'_, TelemetryStore>, run_id: String,
+pub async fn memory_refinement_cancel(telemetry: crate::web_runtime::State<'_, TelemetryStore>, run_id: String,
     action_id: Option<String>) -> Result<RefinementRun, String> {
     let store = telemetry.inner().clone();
     refinement_io(move || {
@@ -1565,10 +1549,8 @@ pub(crate) fn refresh_indexes(store: &TelemetryStore, run: StoredRun) -> Refinem
         Err(error) => { eprintln!("[memory-refinement] index notice: {error}"); run.view }
     }
 }
-
-#[tauri::command]
 pub async fn memory_refinement_apply(
-    telemetry: tauri::State<'_, TelemetryStore>, run_id: String, selections: Vec<RefinementSelection>,
+    telemetry: crate::web_runtime::State<'_, TelemetryStore>, run_id: String, selections: Vec<RefinementSelection>,
 ) -> Result<RefinementRun, String> {
     let store = telemetry.inner().clone();
     refinement_io(move || {
@@ -1576,11 +1558,9 @@ pub async fn memory_refinement_apply(
         Ok(refresh_indexes(&store, run))
     }).await
 }
-
-#[tauri::command]
 pub async fn memory_refinement_suggest(
-    telemetry: tauri::State<'_, TelemetryStore>, run_id: String, action_id: String,
-    progress: tauri::ipc::Channel<Option<retry::Pending>>,
+    telemetry: crate::web_runtime::State<'_, TelemetryStore>, run_id: String, action_id: String,
+    progress: crate::web_runtime::ipc::Channel<Option<retry::Pending>>,
 ) -> Result<RefinementRun, String> {
     let key = (run_id.clone(), action_id.clone());
     let cancel = Arc::new(AtomicBool::new(false));
@@ -1663,27 +1643,21 @@ async fn suggestion_inputs(input_store: TelemetryStore, input_id: String, input_
         Ok((run, candidates, domain, Some(provider)))
     }).await
 }
-
-#[tauri::command]
 pub async fn memory_refinement_skip(
-    telemetry: tauri::State<'_, TelemetryStore>, run_id: String, action_ids: Vec<String>,
+    telemetry: crate::web_runtime::State<'_, TelemetryStore>, run_id: String, action_ids: Vec<String>,
 ) -> Result<RefinementRun, String> {
     let store = telemetry.inner().clone();
     refinement_io(move || store.refinement_skip(&run_id, action_ids).map(|run| run.view)).await
 }
-
-#[tauri::command]
 pub async fn memory_refinement_delete(
-    telemetry: tauri::State<'_, TelemetryStore>, run_id: String, selections: Vec<RefinementDeleteSelection>,
+    telemetry: crate::web_runtime::State<'_, TelemetryStore>, run_id: String, selections: Vec<RefinementDeleteSelection>,
 ) -> Result<RefinementRun, String> {
     let store = telemetry.inner().clone();
     // Queries validate against current L1; deleting records needs no new
     // embeddings or full-library importance calculation.
     refinement_io(move || store.refinement_delete(&run_id, selections).map(|run| run.view)).await
 }
-
-#[tauri::command]
-pub async fn memory_refinement_undo(telemetry: tauri::State<'_, TelemetryStore>, run_id: String) -> Result<RefinementRun, String> {
+pub async fn memory_refinement_undo(telemetry: crate::web_runtime::State<'_, TelemetryStore>, run_id: String) -> Result<RefinementRun, String> {
     let store = telemetry.inner().clone();
     refinement_io(move || {
         let active = ACTIVE.lock().map_err(|_| "精炼任务锁不可用".to_string())?;

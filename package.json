@@ -3,9 +3,10 @@
   "version": "2.6.0",
   "private": true,
   "scripts": {
-    "dev": "node tools/prepare-dev.mjs && node tools/build-mcp-launcher.mjs && tauri dev",
-    "build": "node tools/build-mcp-launcher.mjs --release && tauri build",
-    "tauri": "tauri",
+    "dev": "node tools/prepare-dev.mjs && node tools/build-mcp-launcher.mjs && cargo run --manifest-path src-tauri/Cargo.toml --bin hivedock -- --host=127.0.0.1 --port=8080 --dist=frontend/dist",
+    "dev:ui": "npm --prefix frontend run dev",
+    "build": "npm --prefix frontend run build && node tools/build-mcp-launcher.mjs --release && cargo build --release --manifest-path src-tauri/Cargo.toml --bin hivedock",
+    "start": "./src-tauri/target/release/hivedock --host=${HIVEDOCK_HOST:-0.0.0.0} --port=${HIVEDOCK_PORT:-8080} --dist=frontend/dist",
     "frontend:dev": "npm --prefix frontend run dev",
     "frontend:build": "npm --prefix frontend run build",
     "frontend:check": "npm --prefix frontend run check",
@@ -18,11 +19,10 @@
     "test:i18n": "node --test tools/test-i18n-parity.mjs",
     "test:frontend": "node --test tools/test-frontend-logic.mjs",
     "installer:assets": "node tools/generate-installer-assets.mjs",
-    "test": "npm run test:dev && npm run test:mcp && npm run test:installer && npm run test:i18n && npm run test:frontend && npm run frontend:check && npm run rust:test",
+    "test": "npm run test:dev && npm run test:mcp && npm run test:i18n && npm run test:frontend && npm run frontend:check && npm run rust:test",
     "ci": "npm test"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2",
     "sharp": "^0.34.5"
   }
 }
