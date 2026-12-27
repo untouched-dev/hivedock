@@ -2,29 +2,88 @@ import i18n from 'i18next'
 import { initReactI18next } from 'react-i18next'
 import zh from './locales/zh'
 import en from './locales/en'
+import {
+  DEFAULT_LOCALE,
+  LOCALES,
+  LOCALE_COOKIE,
+  LOCALE_LABELS,
+  localeDirection,
+  normalizeLocale,
+  type Locale,
+} from './locales'
+import { localeFromAcceptLanguage } from './accept-language'
+import { LOCALE_OVERLAYS } from './overlays'
 
-export const LANGUAGES = [
-  { code: 'zh', label: '中文' },
-  { code: 'en', label: 'English' },
-] as const
+export const LANGUAGES = LOCALES.map((code) => ({
+  code,
+  label: LOCALE_LABELS[code],
+}))
 
-export type LangCode = (typeof LANGUAGES)[number]['code']
+export type LangCode = Locale
 
 const STORAGE_KEY = 'app.lang'
 
-function detectInitialLang(): LangCode {
-  const saved = localStorage.getItem(STORAGE_KEY)
-  if (saved === 'zh' || saved === 'en') return saved
-  // 跟随浏览器语言，默认中文
-  const nav = navigator.language?.toLowerCase() ?? ''
-  return nav.startsWith('en') ? 'en' : 'zh'
+function deepMerge(base: Record<string, unknown>, override: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...base }
+  for (const [k, v] of Object.entries(override)) {
+    if (v && typeof v === 'object' && !Array.isArray(v) && out[k] && typeof out[k] === 'object') {
+      out[k] = deepMerge(out[k] as Record<string, unknown>, v as Record<string, unknown>)
+    } else if (v !== undefined) {
+      out[k] = v
+    }
+  }
+  return out
 }
 
-// 应用语言代码 -> BCP-47，用于 <html lang>（屏幕阅读器、拼写检查、字体选择依赖它）
-const HTML_LANG: Record<LangCode, string> = { zh: 'zh-CN', en: 'en' }
+function readCookie(name: string): string | null {
+  try {
+    const match = document.cookie.split(';').map((s) => s.trim()).find((s) => s.startsWith(`${name}=`))
+    return match ? decodeURIComponent(match.slice(name.length + 1)) : null
+  } catch {
+    return null
+  }
+}
+
+function writeCookie(name: string, value: string) {
+  try {
+    document.cookie = `${name}=${encodeURIComponent(value)}; Path=/; Max-Age=31536000; SameSite=Lax`
+  } catch {
+    // ignore cookie errors in restricted contexts
+  }
+}
+
+function detectInitialLang(): LangCode {
+  try {
+    const fromStorage = normalizeLocale(localStorage.getItem(STORAGE_KEY))
+    if (fromStorage) return fromStorage
+  } catch {
+    // ignore storage errors
+  }
+  const fromCookie = normalizeLocale(readCookie(LOCALE_COOKIE))
+  if (fromCookie) return fromCookie
+  const navList = navigator.languages?.length ? navigator.languages.join(',') : navigator.language ?? ''
+  return localeFromAcceptLanguage(navList)
+}
 
 function applyDocumentLang(lang: LangCode) {
-  document.documentElement.lang = HTML_LANG[lang]
+  document.documentElement.lang = lang
+  document.documentElement.dir = localeDirection(lang)
+}
+
+const resources: Record<string, { translation: Record<string, unknown> }> = {}
+for (const code of LOCALES) {
+  if (code === 'zh-CN') {
+    resources[code] = { translation: zh as unknown as Record<string, unknown> }
+  } else if (code === 'en') {
+    resources[code] = { translation: en as unknown as Record<string, unknown> }
+  } else {
+    const overlay = LOCALE_OVERLAYS[code]
+    resources[code] = {
+      translation: overlay
+        ? deepMerge(en as unknown as Record<string, unknown>, overlay as Record<string, unknown>)
+        : (en as unknown as Record<string, unknown>),
+    }
+  }
 }
 
 const initialLang = detectInitialLang()
@@ -32,40 +91,42 @@ const initialLang = detectInitialLang()
 i18n
   .use(initReactI18next)
   .init({
-    resources: {
-      zh: { translation: zh },
-      en: { translation: en },
-    },
+    resources,
     lng: initialLang,
-    fallbackLng: 'zh',
+    fallbackLng: DEFAULT_LOCALE,
     interpolation: { escapeValue: false },
     returnNull: false,
   })
 applyDocumentLang(initialLang)
 
-export function setLanguage(lang: LangCode) {
-  i18n.changeLanguage(lang)
-  applyDocumentLang(lang)
-  localStorage.setItem(STORAGE_KEY, lang)
+export function setLanguage(lang: LangCode | 'zh') {
+  const canonical = normalizeLocale(lang) ?? DEFAULT_LOCALE
+  void i18n.changeLanguage(canonical)
+  applyDocumentLang(canonical)
+  try {
+    localStorage.setItem(STORAGE_KEY, canonical)
+  } catch {
+    // ignore
+  }
+  writeCookie(LOCALE_COOKIE, canonical)
 }
 
 export function getLanguage(): LangCode {
-  return (i18n.language as LangCode) || 'zh'
+  return normalizeLocale(i18n.language) ?? DEFAULT_LOCALE
 }
 
-/** 用户是否已经明确选择过界面语言（setLanguage 会写入）；只靠系统语言自动判断时为 false。 */
 export function hasChosenLanguage(): boolean {
   try {
-    const saved = localStorage.getItem(STORAGE_KEY)
-    return saved === 'zh' || saved === 'en'
+    return normalizeLocale(localStorage.getItem(STORAGE_KEY)) !== null || normalizeLocale(readCookie(LOCALE_COOKIE)) !== null
   } catch {
     return false
   }
 }
 
-/** Intl locale matching the current app language, for Intl.DateTimeFormat etc. */
 export function intlLocale(): string {
-  return getLanguage() === 'en' ? 'en-US' : 'zh-CN'
+  const lang = getLanguage()
+  return lang === 'en' ? 'en-US' : lang
 }
 
+export { LOCALES, LOCALE_COOKIE, LOCALE_LABELS, localeDirection, localeFromAcceptLanguage }
 export default i18n

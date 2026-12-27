@@ -1,6 +1,8 @@
 import { useState, type FormEvent } from 'react'
+import { useTranslation } from 'react-i18next'
 import { KeyRound, Loader2, Mail, ShieldCheck } from 'lucide-react'
 import logoUrl from '../assets/logo.png'
+import { LanguageSwitcher } from './LanguageSwitcher'
 
 interface Props {
   onAuthenticated: (email: string) => void
@@ -8,6 +10,7 @@ interface Props {
 }
 
 export function LoginScreen({ onAuthenticated, mailConfigured }: Props) {
+  const { t } = useTranslation()
   const [email, setEmail] = useState('')
   const [apiKey, setApiKey] = useState('')
   const [busy, setBusy] = useState(false)
@@ -18,7 +21,7 @@ export function LoginScreen({ onAuthenticated, mailConfigured }: Props) {
   async function handleLogin(e: FormEvent) {
     e.preventDefault()
     if (!email.trim() || !apiKey.trim()) {
-      setError('Please enter your email address and API key.')
+      setError(t('auth.missingFields'))
       return
     }
     setBusy(true)
@@ -43,7 +46,7 @@ export function LoginScreen({ onAuthenticated, mailConfigured }: Props) {
 
   async function handleSendKey() {
     if (!email.trim()) {
-      setError('Enter your email address first so we can send your API key.')
+      setError(t('auth.missingEmail'))
       return
     }
     setSending(true)
@@ -57,7 +60,7 @@ export function LoginScreen({ onAuthenticated, mailConfigured }: Props) {
       })
       const data = await resp.json()
       if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`)
-      setInfo(data.message || 'If that email is authorized, your API key has been sent.')
+      setInfo((data.message as string) || t('auth.sendKeySuccess'))
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -68,28 +71,31 @@ export function LoginScreen({ onAuthenticated, mailConfigured }: Props) {
   return (
     <div className="fluent-app flex min-h-full items-center justify-center bg-gray-100 p-6 dark:bg-gray-950">
       <div className="w-full max-w-md rounded-2xl border border-gray-200 bg-white p-7 shadow-xl dark:border-gray-800 dark:bg-gray-900">
-        <div className="mb-6 flex items-center gap-3">
-          <img src={logoUrl} alt="HiveDock" className="h-10 w-10 rounded-xl" />
-          <div>
-            <h1 className="text-lg font-semibold text-gray-900 dark:text-gray-100">HiveDock</h1>
-            <p className="text-xs text-gray-500 dark:text-gray-400">
-              Sign in with your authorized email &amp; API key
-            </p>
+        <div className="mb-6 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <img src={logoUrl} alt="HiveDock" className="h-10 w-10 rounded-xl" />
+            <div>
+              <h1 className="text-lg font-semibold text-gray-900 dark:text-gray-100">HiveDock</h1>
+              <p className="text-xs text-gray-500 dark:text-gray-400">
+                {t('auth.subtitle')}
+              </p>
+            </div>
           </div>
+          <LanguageSwitcher />
         </div>
 
         <form onSubmit={(e) => void handleLogin(e)} className="space-y-4">
           <div>
             <label className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-gray-700 dark:text-gray-300">
               <Mail className="h-3.5 w-3.5" />
-              Email address
+              {t('auth.emailLabel')}
             </label>
             <input
               type="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               autoComplete="email"
-              placeholder="you@domain.tld"
+              placeholder={t('auth.emailPlaceholder')}
               required
               className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 focus:border-violet-500 focus:outline-none dark:border-gray-700 dark:bg-gray-950 dark:text-gray-100"
             />
@@ -98,14 +104,14 @@ export function LoginScreen({ onAuthenticated, mailConfigured }: Props) {
           <div>
             <label className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-gray-700 dark:text-gray-300">
               <KeyRound className="h-3.5 w-3.5" />
-              API Key
+              {t('auth.apiKeyLabel')}
             </label>
             <input
               type="password"
               value={apiKey}
               onChange={(e) => setApiKey(e.target.value)}
               autoComplete="current-password"
-              placeholder="hd_..."
+              placeholder={t('auth.apiKeyPlaceholder')}
               required
               className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 font-mono text-sm text-gray-900 focus:border-violet-500 focus:outline-none dark:border-gray-700 dark:bg-gray-950 dark:text-gray-100"
             />
@@ -128,7 +134,7 @@ export function LoginScreen({ onAuthenticated, mailConfigured }: Props) {
             className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-violet-600 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-violet-500 disabled:opacity-50"
           >
             {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />}
-            Sign in to HiveDock
+            {t('auth.signIn')}
           </button>
 
           {mailConfigured && (
@@ -139,7 +145,7 @@ export function LoginScreen({ onAuthenticated, mailConfigured }: Props) {
               className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-gray-300 bg-white px-4 py-2 text-xs font-medium text-gray-700 transition hover:bg-gray-50 disabled:opacity-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700"
             >
               {sending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Mail className="h-3.5 w-3.5" />}
-              Send API key to my email
+              {t('auth.sendKey')}
             </button>
           )}
         </form>

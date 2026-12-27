@@ -2,12 +2,14 @@ mod agent_cli;
 mod agent_http;
 mod agent_sources;
 mod annual_letter;
+pub mod aoci;
 mod app_paths;
 pub mod auth;
 mod backup;
 mod baidu_gateway;
 pub mod cloud_sync;
 pub mod code_graph;
+pub mod doctor;
 pub mod dolt_versioning;
 mod desktop_lifecycle;
 mod dsh_bridge;
@@ -18,6 +20,7 @@ mod dsh_transcript;
 mod env_manager;
 mod equipment_profiles;
 pub mod fleet_specs;
+pub mod hippo_engine;
 pub mod hotplug;
 pub mod hub_mcp;
 mod hive_plaza;
@@ -58,6 +61,7 @@ mod pricing;
 mod process_util;
 mod provider_catalog;
 mod provider_store;
+pub mod runner_engine;
 mod skill_marketplace;
 mod skill_registry;
 pub mod skillcorpus;
@@ -73,6 +77,7 @@ mod web_runtime;
 mod web_server;
 #[cfg(windows)]
 mod windows_browser;
+pub mod workspace_board;
 
 use web_runtime::{AppHandle, Emitter, Manager};
 

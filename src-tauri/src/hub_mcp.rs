@@ -5,12 +5,16 @@
 //! `X-API-Key` or WebUI session cookie) instead of talking to separate
 //! `hippo` / `aoci` / `skillhub` services.
 
+use crate::aoci;
 use crate::code_graph;
+use crate::doctor;
 use crate::dolt_versioning;
 use crate::fleet_specs;
+use crate::hippo_engine;
 use crate::hotplug;
 use crate::knowledge_vault;
 use crate::skillcorpus;
+use crate::workspace_board;
 use crate::web_runtime::AppHandle;
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -113,10 +117,16 @@ pub async fn http_hub_health() -> Response {
             "capabilities": [
                 "skillcorpus",
                 "knowledge_vault",
+                "hippo_memory",
+                "dolt_versioning",
                 "code_graph",
-                "aoci_fras",
+                "aoci_code",
+                "workspace_board",
+                "agent_pods",
                 "fleet_specs",
-                "hotplug"
+                "runner_presets",
+                "hotplug",
+                "system_doctor"
             ]
         })),
     )
@@ -359,6 +369,100 @@ fn mcp_tools_list() -> Value {
                     },
                     "required": ["task_id"]
                 }
+            },
+            {
+                "name": "hippo_remember",
+                "description": "Store a lesson, rule, fact, or standing practice in Hippo Memory (0-LLM default capture).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "content": { "type": "string" },
+                        "project": { "type": "string" },
+                        "agent_id": { "type": "string" },
+                        "tags": { "type": "array", "items": { "type": "string" } },
+                        "pinned": { "type": "boolean" }
+                    },
+                    "required": ["content"]
+                }
+            },
+            {
+                "name": "hippo_recall",
+                "description": "Recall relevant memories with --why explainability, decay, and outcome weighting.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "query": { "type": "string" },
+                        "agent_id": { "type": "string" },
+                        "project": { "type": "string" },
+                        "top_k": { "type": "integer", "default": 5 }
+                    },
+                    "required": ["query"]
+                }
+            },
+            {
+                "name": "hippo_outcome",
+                "description": "Record positive or negative feedback on a recalled memory.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "id": { "type": "string" },
+                        "good": { "type": "boolean" }
+                    },
+                    "required": ["id", "good"]
+                }
+            },
+            {
+                "name": "aoci_generate",
+                "description": "Generate the full 4-file AOCI-CODE index (aoci.txt, aoci.meta.txt, aoci.code.txt, aoci.database.txt).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": { "repo_path": { "type": "string" } },
+                    "required": ["repo_path"]
+                }
+            },
+            {
+                "name": "aoci_validate",
+                "description": "Validate alignment between the 4-file AOCI index and the live repository.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": { "repo_path": { "type": "string" } },
+                    "required": ["repo_path"]
+                }
+            },
+            {
+                "name": "ws_issue_create",
+                "description": "Create a tracked issue (e.g. HIVE-12) on the Workspace Board.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "project_id": { "type": "string", "default": "proj-hive" },
+                        "title": { "type": "string" },
+                        "description": { "type": "string" },
+                        "priority": { "type": "string", "enum": ["urgent", "high", "medium", "low"] },
+                        "assignee": { "type": "string" },
+                        "sandbox_mode": { "type": "string", "enum": ["directory", "worktree"] }
+                    },
+                    "required": ["project_id", "title"]
+                }
+            },
+            {
+                "name": "ws_pod_post",
+                "description": "Post a message or decision card to a multiplayer Agent Pod (supports @mentions).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "pod_id": { "type": "string", "default": "pod-general" },
+                        "author": { "type": "string" },
+                        "body": { "type": "string" },
+                        "card_kind": { "type": "string" }
+                    },
+                    "required": ["pod_id", "author", "body"]
+                }
+            },
+            {
+                "name": "system_doctor",
+                "description": "Run HiveDock system health diagnostics (DBs, Git, Auth, SMTP, Hotplug).",
+                "inputSchema": { "type": "object", "properties": {} }
             }
         ]
     })
@@ -468,6 +572,53 @@ pub async fn http_mcp_handler(
                     fleet_specs::fleet_task_run(app, id)
                         .await
                         .and_then(|t| serde_json::to_string_pretty(&t).map_err(|e| e.to_string()))
+                }
+                "hippo_remember" => {
+                    match serde_json::from_value::<hippo_engine::RememberInput>(args) {
+                        Ok(inp) => hippo_engine::hippo_remember(app, inp)
+                            .and_then(|m| serde_json::to_string_pretty(&m).map_err(|e| e.to_string())),
+                        Err(e) => Err(format!("Invalid arguments: {e}")),
+                    }
+                }
+                "hippo_recall" => {
+                    let q = args.get("query").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let aid = args.get("agent_id").and_then(|v| v.as_str()).map(String::from);
+                    let proj = args.get("project").and_then(|v| v.as_str()).map(String::from);
+                    let top_k = args.get("top_k").and_then(|v| v.as_u64()).map(|n| n as usize);
+                    hippo_engine::hippo_recall(q, aid, proj, top_k, Some(false))
+                        .and_then(|h| serde_json::to_string_pretty(&h).map_err(|e| e.to_string()))
+                }
+                "hippo_outcome" => {
+                    let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let good = args.get("good").and_then(|v| v.as_bool()).unwrap_or(true);
+                    hippo_engine::hippo_outcome(app, id, good)
+                        .and_then(|m| serde_json::to_string_pretty(&m).map_err(|e| e.to_string()))
+                }
+                "aoci_generate" => {
+                    let repo = args.get("repo_path").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    aoci::aoci_generate(repo).and_then(|r| serde_json::to_string_pretty(&r).map_err(|e| e.to_string()))
+                }
+                "aoci_validate" => {
+                    let repo = args.get("repo_path").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    aoci::aoci_validate(repo).and_then(|r| serde_json::to_string_pretty(&r).map_err(|e| e.to_string()))
+                }
+                "ws_issue_create" => {
+                    match serde_json::from_value::<workspace_board::CreateIssueInput>(args) {
+                        Ok(inp) => workspace_board::ws_issue_create(app, inp)
+                            .and_then(|i| serde_json::to_string_pretty(&i).map_err(|e| e.to_string())),
+                        Err(e) => Err(format!("Invalid arguments: {e}")),
+                    }
+                }
+                "ws_pod_post" => {
+                    let pid = args.get("pod_id").and_then(|v| v.as_str()).unwrap_or("pod-general").to_string();
+                    let auth = args.get("author").and_then(|v| v.as_str()).unwrap_or("agent").to_string();
+                    let body = args.get("body").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let ck = args.get("card_kind").and_then(|v| v.as_str()).map(String::from);
+                    workspace_board::ws_pod_post(app, pid, auth, body, ck)
+                        .and_then(|m| serde_json::to_string_pretty(&m).map_err(|e| e.to_string()))
+                }
+                "system_doctor" => {
+                    serde_json::to_string_pretty(&doctor::run_doctor()).map_err(|e| e.to_string())
                 }
                 other => Err(format!("Unknown tool '{other}'")),
             };

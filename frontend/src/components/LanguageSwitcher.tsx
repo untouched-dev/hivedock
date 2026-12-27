@@ -22,23 +22,25 @@ export function LanguageSwitcher() {
     setOpen(false)
   }
 
-  // i18n.language 变化时让组件重渲染（current 重新计算）
   void i18n.language
 
   return (
     <div ref={ref} className="relative">
       <button
-        onClick={() => setOpen(o => !o)}
+        type="button"
+        onClick={() => setOpen((o) => !o)}
         className="app-icon-button"
-        title={LANGUAGES.find(l => l.code === current)?.label}
+        title={LANGUAGES.find((l) => l.code === current)?.label}
+        aria-label={LANGUAGES.find((l) => l.code === current)?.label ?? 'Language'}
       >
         <Languages className="h-4 w-4" />
       </button>
       {open && (
-        <div className="absolute right-0 z-50 mt-1 min-w-[120px] overflow-hidden rounded-lg border border-gray-200 bg-white py-1 shadow-lg dark:border-gray-700 dark:bg-gray-800">
-          {LANGUAGES.map(lang => (
+        <div className="absolute bottom-full end-0 z-50 mb-1 max-h-72 min-w-[180px] overflow-y-auto rounded-lg border border-gray-200 bg-white py-1 shadow-lg dark:border-gray-700 dark:bg-gray-800">
+          {LANGUAGES.map((lang) => (
             <button
               key={lang.code}
+              type="button"
               onClick={() => pick(lang.code)}
               className={`flex w-full items-center justify-between gap-2 px-3 py-1.5 text-sm transition-colors ${
                 current === lang.code
@@ -46,8 +48,8 @@ export function LanguageSwitcher() {
                   : 'text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-700'
               }`}
             >
-              {lang.label}
-              {current === lang.code && <Check className="h-3.5 w-3.5" />}
+              <span className="truncate">{lang.label}</span>
+              {current === lang.code && <Check className="h-3.5 w-3.5 shrink-0" />}
             </button>
           ))}
         </div>

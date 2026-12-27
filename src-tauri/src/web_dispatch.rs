@@ -1443,6 +1443,84 @@ pub async fn dispatch(app: &AppHandle, cmd: &str, args: Value) -> Result<Value, 
             let _repo_path = web_runtime::decode_required(&args, "repo_path", "repoPath")?;
             unwrap_result_json(crate::code_graph::code_graph_export_fras(_repo_path))
         }
+        // ── AOCI-CODE 4-File Index & Governance Validator ─────────────────
+        "aoci_generate" => {
+            let _repo_path = web_runtime::decode_required(&args, "repo_path", "repoPath")?;
+            unwrap_result_json(crate::aoci::aoci_generate(_repo_path))
+        }
+        "aoci_validate" => {
+            let _repo_path = web_runtime::decode_required(&args, "repo_path", "repoPath")?;
+            unwrap_result_json(crate::aoci::aoci_validate(_repo_path))
+        }
+        // ── Workspace Board, Pods, Templates, Approvals & Events ──────────
+        "ws_projects_list" => {
+            unwrap_result_json(crate::workspace_board::ws_projects_list())
+        }
+        "ws_project_create" => {
+            let _key = web_runtime::decode_required(&args, "key", "key")?;
+            let _name = web_runtime::decode_required(&args, "name", "name")?;
+            let _desc = web_runtime::decode_optional(&args, "description", "description")?;
+            unwrap_result_json(crate::workspace_board::ws_project_create(app.clone(), _key, _name, _desc))
+        }
+        "ws_issues_list" => {
+            let _pid = web_runtime::decode_optional(&args, "project_id", "projectId")?;
+            let _st = web_runtime::decode_optional(&args, "status", "status")?;
+            unwrap_result_json(crate::workspace_board::ws_issues_list(_pid, _st))
+        }
+        "ws_issue_create" => {
+            let _input = web_runtime::decode_required(&args, "input", "input")?;
+            unwrap_result_json(crate::workspace_board::ws_issue_create(app.clone(), _input))
+        }
+        "ws_issue_update_status" => {
+            let _id = web_runtime::decode_required(&args, "id", "id")?;
+            let _st = web_runtime::decode_required(&args, "status", "status")?;
+            let _asg = web_runtime::decode_optional(&args, "assignee", "assignee")?;
+            unwrap_result_json(crate::workspace_board::ws_issue_update_status(app.clone(), _id, _st, _asg))
+        }
+        "ws_templates_list" => {
+            unwrap_result_json(crate::workspace_board::ws_templates_list())
+        }
+        "ws_pods_list" => {
+            unwrap_result_json(crate::workspace_board::ws_pods_list())
+        }
+        "ws_pod_messages" => {
+            let _pid = web_runtime::decode_required(&args, "pod_id", "podId")?;
+            let _since = web_runtime::decode_optional(&args, "since_id", "sinceId")?;
+            unwrap_result_json(crate::workspace_board::ws_pod_messages(_pid, _since))
+        }
+        "ws_pod_post" => {
+            let _pid = web_runtime::decode_required(&args, "pod_id", "podId")?;
+            let _auth = web_runtime::decode_required(&args, "author", "author")?;
+            let _body = web_runtime::decode_required(&args, "body", "body")?;
+            let _ck = web_runtime::decode_optional(&args, "card_kind", "cardKind")?;
+            unwrap_result_json(crate::workspace_board::ws_pod_post(app.clone(), _pid, _auth, _body, _ck))
+        }
+        "ws_pod_claim" => {
+            let _mid = web_runtime::decode_required(&args, "message_id", "messageId")?;
+            let _agent = web_runtime::decode_optional(&args, "agent", "agent")?;
+            unwrap_result_json(crate::workspace_board::ws_pod_claim(app.clone(), _mid, _agent))
+        }
+        "ws_approvals_list" => {
+            let _st = web_runtime::decode_optional(&args, "status", "status")?;
+            unwrap_result_json(crate::workspace_board::ws_approvals_list(_st))
+        }
+        "ws_approval_resolve" => {
+            let _id = web_runtime::decode_required(&args, "id", "id")?;
+            let _ok = web_runtime::decode_required(&args, "approve", "approve")?;
+            unwrap_result_json(crate::workspace_board::ws_approval_resolve(app.clone(), _id, _ok))
+        }
+        "ws_events_since" => {
+            let _seq = web_runtime::decode_optional(&args, "since_seq", "sinceSeq")?;
+            let _lim = web_runtime::decode_optional(&args, "limit", "limit")?;
+            unwrap_result_json(crate::workspace_board::ws_events_since(_seq, _lim))
+        }
+        // ── Native Rust Runner Presets & System Doctor ────────────────────
+        "runner_presets" => {
+            to_json(crate::runner_engine::runner_presets())
+        }
+        "system_doctor" => {
+            to_json(crate::doctor::run_doctor())
+        }
         // ── Hot-Load Plugin System ────────────────────────────────────────
         "hotplug_list" => {
             unwrap_result_json(crate::hotplug::hotplug_list())
@@ -1464,6 +1542,25 @@ pub async fn dispatch(app: &AppHandle, cmd: &str, args: Value) -> Result<Value, 
             unwrap_result_json(crate::hotplug::hotplug_invoke(app.clone(), _id, _payload).await)
         }
         // ── Dolt-style Vault Versioning ───────────────────────────────────
+        "vault_branches" => {
+            unwrap_result_json(crate::dolt_versioning::vault_branches())
+        }
+        "vault_create_branch" => {
+            let _name = web_runtime::decode_required(&args, "name", "name")?;
+            let _from = web_runtime::decode_optional(&args, "from_branch", "fromBranch")?;
+            unwrap_result_json(crate::dolt_versioning::vault_create_branch(app.clone(), _name, _from))
+        }
+        "vault_checkout_branch" => {
+            let _name = web_runtime::decode_required(&args, "name", "name")?;
+            unwrap_result_json(crate::dolt_versioning::vault_checkout_branch(app.clone(), _name))
+        }
+        "vault_delete_branch" => {
+            let _name = web_runtime::decode_required(&args, "name", "name")?;
+            unwrap_result_json(crate::dolt_versioning::vault_delete_branch(app.clone(), _name))
+        }
+        "vault_status" => {
+            unwrap_result_json(crate::dolt_versioning::vault_status())
+        }
         "vault_commit" => {
             let _message = web_runtime::decode_required(&args, "message", "message")?;
             let _author = web_runtime::decode_optional(&args, "author", "author")?;
@@ -1478,6 +1575,77 @@ pub async fn dispatch(app: &AppHandle, cmd: &str, args: Value) -> Result<Value, 
             let _from_hash = web_runtime::decode_required(&args, "from_hash", "fromHash")?;
             let _to_hash = web_runtime::decode_required(&args, "to_hash", "toHash")?;
             unwrap_result_json(crate::dolt_versioning::vault_diff(_from_hash, _to_hash))
+        }
+        "vault_tag" => {
+            let _name = web_runtime::decode_required(&args, "name", "name")?;
+            let _commit_hash = web_runtime::decode_required(&args, "commit_hash", "commitHash")?;
+            unwrap_result_json(crate::dolt_versioning::vault_tag(app.clone(), _name, _commit_hash))
+        }
+        "vault_tags" => {
+            unwrap_result_json(crate::dolt_versioning::vault_tags())
+        }
+        "vault_restore" => {
+            let _target = web_runtime::decode_required(&args, "commit_or_tag", "commitOrTag")?;
+            unwrap_result_json(crate::dolt_versioning::vault_restore(app.clone(), _target))
+        }
+        "vault_merge" => {
+            let _source = web_runtime::decode_required(&args, "source_branch", "sourceBranch")?;
+            let _strategy = web_runtime::decode_optional(&args, "strategy", "strategy")?;
+            unwrap_result_json(crate::dolt_versioning::vault_merge(app.clone(), _source, _strategy))
+        }
+        // ── Hippo Memory Engine (decay, outcomes, causal edges, questions) ─
+        "hippo_remember" => {
+            let _input = web_runtime::decode_required(&args, "input", "input")?;
+            unwrap_result_json(crate::hippo_engine::hippo_remember(app.clone(), _input))
+        }
+        "hippo_recall" => {
+            let _query = web_runtime::decode_required(&args, "query", "query")?;
+            let _agent_id = web_runtime::decode_optional(&args, "agent_id", "agentId")?;
+            let _project = web_runtime::decode_optional(&args, "project", "project")?;
+            let _top_k = web_runtime::decode_optional(&args, "top_k", "topK")?;
+            let _include_archived = web_runtime::decode_optional(&args, "include_archived", "includeArchived")?;
+            unwrap_result_json(crate::hippo_engine::hippo_recall(_query, _agent_id, _project, _top_k, _include_archived))
+        }
+        "hippo_outcome" => {
+            let _id = web_runtime::decode_required(&args, "id", "id")?;
+            let _good = web_runtime::decode_required(&args, "good", "good")?;
+            unwrap_result_json(crate::hippo_engine::hippo_outcome(app.clone(), _id, _good))
+        }
+        "hippo_sleep" => {
+            unwrap_result_json(crate::hippo_engine::hippo_sleep(app.clone()))
+        }
+        "hippo_link_edge" => {
+            let _from = web_runtime::decode_required(&args, "from_id", "fromId")?;
+            let _to = web_runtime::decode_required(&args, "to_id", "toId")?;
+            let _kind = web_runtime::decode_required(&args, "edge_kind", "edgeKind")?;
+            let _note = web_runtime::decode_optional(&args, "note", "note")?;
+            unwrap_result_json(crate::hippo_engine::hippo_link_edge(app.clone(), _from, _to, _kind, _note))
+        }
+        "hippo_list_edges" => {
+            let _mid = web_runtime::decode_optional(&args, "memory_id", "memoryId")?;
+            unwrap_result_json(crate::hippo_engine::hippo_list_edges(_mid))
+        }
+        "hippo_learn_git" => {
+            let _repo = web_runtime::decode_required(&args, "repo_path", "repoPath")?;
+            let _days = web_runtime::decode_optional(&args, "days", "days")?;
+            unwrap_result_json(crate::hippo_engine::hippo_learn_git(app.clone(), _repo, _days))
+        }
+        "hippo_question_post" => {
+            let _q = web_runtime::decode_required(&args, "question", "question")?;
+            let _ctx = web_runtime::decode_optional(&args, "context", "context")?;
+            let _by = web_runtime::decode_optional(&args, "asked_by", "askedBy")?;
+            let _proj = web_runtime::decode_optional(&args, "project", "project")?;
+            unwrap_result_json(crate::hippo_engine::hippo_question_post(app.clone(), _q, _ctx, _by, _proj))
+        }
+        "hippo_question_list" => {
+            let _st = web_runtime::decode_optional(&args, "status", "status")?;
+            unwrap_result_json(crate::hippo_engine::hippo_question_list(_st))
+        }
+        "hippo_question_resolve" => {
+            let _id = web_runtime::decode_required(&args, "id", "id")?;
+            let _ans = web_runtime::decode_required(&args, "answer", "answer")?;
+            let _dis = web_runtime::decode_optional(&args, "dismiss", "dismiss")?;
+            unwrap_result_json(crate::hippo_engine::hippo_question_resolve(app.clone(), _id, _ans, _dis))
         }
         _ => Err(format!("Unknown command: {cmd}")),
     }

@@ -24,6 +24,9 @@ export const MemoryBrainGraph = lazy(() => import('../pages/MemoryBrainGraph').t
 export const KnowledgeVault = lazy(() => import('../pages/KnowledgeVault').then(module => ({ default: module.KnowledgeVault })))
 export const CodeGraph = lazy(() => import('../pages/CodeGraph').then(module => ({ default: module.CodeGraph })))
 export const FleetSpecs = lazy(() => import('../pages/FleetSpecs').then(module => ({ default: module.FleetSpecs })))
+export const WorkspaceBoard = lazy(() => import('../pages/WorkspaceBoard').then(module => ({ default: module.WorkspaceBoard })))
+export const AgentPods = lazy(() => import('../pages/AgentPods').then(module => ({ default: module.AgentPods })))
+export const AgentsRunners = lazy(() => import('../pages/AgentsRunners').then(module => ({ default: module.AgentsRunners })))
 export const HivePlaza = lazy(() => import('../pages/HivePlaza').then(module => ({ default: module.HivePlaza })))
 
 /** Keep each retained page's loading and error state inside its own subtree. */

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import {
   ArrowUp,
   Check,
@@ -55,6 +56,7 @@ function joinPath(dir: string, name: string): string {
 }
 
 export function ServerFilePickerHost() {
+  const { t } = useTranslation()
   const [req, setReq] = useState<ActiveDialogRequest | null>(null)
   const [listing, setListing] = useState<FsListResponse | null>(null)
   const [pathInput, setPathInput] = useState('')
@@ -215,12 +217,12 @@ export function ServerFilePickerHost() {
   const title =
     req.title ||
     (req.mode === 'save'
-      ? 'Save File on Server'
+      ? t('filePicker.titleSave')
       : req.directory
-        ? 'Select Server Directory'
+        ? t('filePicker.titleDir')
         : req.multiple
-          ? 'Select Files on Server'
-          : 'Select File on Server')
+          ? t('filePicker.titleFiles')
+          : t('filePicker.titleFile'))
 
   return (
     <div
@@ -446,7 +448,7 @@ export function ServerFilePickerHost() {
               onClick={() => resolveActiveDialog(null)}
               className="rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-600 dark:text-gray-300 dark:hover:bg-gray-800"
             >
-              Cancel
+              {t('filePicker.cancel')}
             </button>
             <button
               type="button"
@@ -454,10 +456,10 @@ export function ServerFilePickerHost() {
               className="rounded-lg bg-violet-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-violet-500"
             >
               {req.mode === 'save'
-                ? 'Save'
+                ? t('filePicker.save')
                 : req.directory
-                  ? 'Select folder'
-                  : 'Select'}
+                  ? t('filePicker.selectFolder')
+                  : t('filePicker.select')}
             </button>
           </div>
         </div>
