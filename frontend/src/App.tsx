@@ -21,7 +21,7 @@ import { ThemeSwitcher } from './components/ThemeSwitcher'
 import { NavigationSearch, type NavigationDestination } from './components/NavigationSearch'
 import { CloudVaultStatusPill } from './components/CloudVaultStatusPill'
 import { usePageMotion } from './hooks/usePageMotion'
-import { setLanguage } from './i18n'
+import { setLanguage, normalizeLocale } from './i18n'
 import { useResizable } from './hooks/useResizable'
 import { Settings2, Brain, BookOpenText, Plug, Wrench, ChevronRight, BarChart3, Hexagon, Search, PanelLeftClose, PanelLeftOpen, Home, Workflow, LogOut, KanbanSquare, MessageSquare, Cpu } from 'lucide-react'
 import logoUrl from './assets/logo.png'
@@ -268,7 +268,8 @@ export default function App() {
     let cancelled = false
     invoke<{ page?: string; lang?: string }>('get_startup_options').then(options => {
       if (cancelled) return
-      if (options.lang === 'zh' || options.lang === 'en') setLanguage(options.lang)
+      const normalizedLang = normalizeLocale(options.lang)
+      if (normalizedLang) setLanguage(normalizedLang)
       const pages: readonly string[] = [...MEMORY_PAGES, ...SKILL_PAGES, ...MCP_PAGES, ...TOOL_PAGES, ...SETTINGS_PAGES, 'workspace-board', 'agent-pods', 'agents-runners', 'fleet-specs', 'plaza', 'usage', 'settings']
       if (options.page && pages.includes(options.page)) setPage(options.page as NavPage)
     }).catch(() => {})

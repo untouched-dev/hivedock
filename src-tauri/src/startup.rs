@@ -93,7 +93,7 @@ where I: IntoIterator<Item = S>, S: AsRef<str> {
         let arg = arg.as_ref();
         if let Some(page) = arg.strip_prefix("--page=").filter(|page| PAGES.contains(page)) {
             options.page = Some(page.to_string());
-        } else if let Some(lang) = arg.strip_prefix("--lang=").filter(|lang| matches!(*lang, "zh" | "en")) {
+        } else if let Some(lang) = arg.strip_prefix("--lang=").filter(|lang| matches!(*lang, "de" | "en" | "zh" | "zh-CN" | "zh-TW" | "es-ES" | "fr" | "it" | "pt-BR" | "tr" | "ru" | "uk" | "id" | "ko" | "ar" | "fa")) {
             options.lang = Some(lang.to_string());
         } else if let Some(host) = arg.strip_prefix("--host=") {
             options.host = Some(host.to_string());

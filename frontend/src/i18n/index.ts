@@ -128,5 +128,5 @@ export function intlLocale(): string {
   return lang === 'en' ? 'en-US' : lang
 }
 
-export { LOCALES, LOCALE_COOKIE, LOCALE_LABELS, localeDirection, localeFromAcceptLanguage }
+export { LOCALES, LOCALE_COOKIE, LOCALE_LABELS, localeDirection, localeFromAcceptLanguage, normalizeLocale }
 export default i18n
