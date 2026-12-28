@@ -81,7 +81,7 @@ fn required_scope_for_tool(name: &str) -> &'static str {
         // Orchestrator pipeline: teams + task lifecycle (create/assign/review/push).
         "team_build" | "team_upsert" | "team_delete" | "task_create" | "task_assign"
         | "task_sync" | "task_review" | "task_push" | "task_cancel" | "task_delete" => "workspace:write",
-        "team_list" | "pipeline_status" => "mcp:read",
+        "team_list" | "pipeline_status" | "production_readiness" => "mcp:read",
         // Repo registration + plan versioning + approval gate (Mission steps 1 & 7).
         "repo_register" | "repo_delete" | "plan_upsert" | "plan_version_save" | "plan_release" => "workspace:write",
         "repo_list" | "plan_list" | "plan_get" | "plan_versions_list" => "mcp:read",
@@ -1082,6 +1082,12 @@ fn mcp_tools_list() -> Value {
                 "required": ["plan_id", "approved"], "additionalProperties": false
             }
         }),
+        // Production-readiness assessment (Mission step 11).
+        json!({
+            "name": "production_readiness",
+            "description": "Verifiable production-readiness assessment for a team's pipeline (Mission step 11): checks that all tasks are terminal (pushed/cancelled), none failed, every bound plan is released, and every pushed task has a commit. Produces a report as the evidence base for a separately-approved production deployment. Does not deploy anything.",
+            "inputSchema": { "type": "object", "properties": { "team_id": { "type": "string" } }, "required": ["team_id"], "additionalProperties": false }
+        }),
     ]);
     let mut seen: HashSet<String> = tools
         .iter()
@@ -1814,6 +1820,15 @@ async fn handle_single_mcp(
                             .and_then(|r| serde_json::to_string_pretty(&r).map_err(|e| e.to_string()))
                     }
                 }
+                "production_readiness" => {
+                    let team_id = args.get("team_id").and_then(|v| v.as_str()).unwrap_or("");
+                    if team_id.is_empty() {
+                        Err("team_id is required".into())
+                    } else {
+                        crate::orchestrator::production_readiness(team_id)
+                            .and_then(|r| serde_json::to_string_pretty(&r).map_err(|e| e.to_string()))
+                    }
+                }
                 other if k2p_catalog::is_k2p_tool(other) => {
                     match K2pStore::open_default() {
                         Ok(store) => store
@@ -1926,7 +1941,7 @@ mod tests {
     fn mcp_tools_list_exposes_all_hub_tsk_sharbh_and_279_k2p_tools() {
         let payload = mcp_tools_list();
         let tools = payload["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 361);
+        assert_eq!(tools.len(), 362);
         let names: HashSet<&str> = tools
             .iter()
             .filter_map(|t| t["name"].as_str())

@@ -823,6 +823,29 @@ pub struct PlanVersion {
     pub created_at: String,
 }
 
+// ---------- Production readiness (Mission step 11) ----------
+
+/// One checked production-readiness criterion.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ReadinessCriterion {
+    pub name: String,
+    pub met: bool,
+    pub detail: String,
+}
+
+/// Verifiable production-readiness assessment for a team's pipeline. The
+/// deployment itself still requires a separate explicit approval (Mission
+/// step 11 / Masterplan §0.7); this report is the evidence base for it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ReadinessReport {
+    pub team_id: String,
+    pub ready: bool,
+    pub criteria: Vec<ReadinessCriterion>,
+    pub task_counts: Value,
+    pub report_markdown: String,
+    pub generated_at: String,
+}
+
 // ---------- Agora store ----------
 
 fn hub() -> Result<&'static AgoraHub, String> {
@@ -1611,6 +1634,145 @@ pub fn release_plan(
         )
         .await?;
         Ok(plan)
+    })
+}
+
+/// Verifiable production-readiness assessment for a team's pipeline
+/// (Mission step 11). Checks clear criteria and produces a report as the
+/// evidence base for a (separately approved) production deployment. It does
+/// not deploy anything — the deployment stays behind an explicit approval.
+pub fn production_readiness(team_id: &str) -> Result<ReadinessReport, String> {
+    let hub = hub()?;
+    let team_id = team_id.to_string();
+    block_on_agora(async {
+        let team = team_get(&hub.pg, &team_id)
+            .await?
+            .ok_or_else(|| format!("team '{team_id}' not found"))?;
+        let tasks = task_list(&hub.pg).await?;
+        let team_tasks: Vec<&PipelineTask> = tasks.iter().filter(|t| t.team_id == team.id).collect();
+
+        let mut counts = serde_json::Map::new();
+        for st in [
+            "open",
+            "assigned",
+            "running",
+            "in_review",
+            "approved",
+            "rejected",
+            "pushed",
+            "failed",
+            "cancelled",
+        ] {
+            counts.insert(
+                st.to_string(),
+                json!(team_tasks.iter().filter(|t| t.status == st).count()),
+            );
+        }
+
+        let live: Vec<String> = team_tasks
+            .iter()
+            .filter(|t| !matches!(t.status.as_str(), "pushed" | "cancelled"))
+            .map(|t| format!("{}({})", t.id, t.status))
+            .collect();
+        let failed: Vec<String> = team_tasks
+            .iter()
+            .filter(|t| t.status == "failed")
+            .map(|t| t.id.clone())
+            .collect();
+        let pushed_no_commit: Vec<String> = team_tasks
+            .iter()
+            .filter(|t| t.status == "pushed" && t.commit_sha.as_deref().unwrap_or("").is_empty())
+            .map(|t| t.id.clone())
+            .collect();
+
+        let mut plan_ids: Vec<String> = Vec::new();
+        for t in team_tasks.iter() {
+            if let Some(pid) = t.plan_id.as_deref() {
+                if !plan_ids.contains(&pid.to_string()) {
+                    plan_ids.push(pid.to_string());
+                }
+            }
+        }
+        let mut unreleased: Vec<String> = Vec::new();
+        for pid in &plan_ids {
+            match plan_get(&hub.pg, pid).await? {
+                Some(p) if p.status == "released" => {}
+                Some(p) => unreleased.push(format!("{pid}({})", p.status)),
+                None => unreleased.push(format!("{pid}(missing)")),
+            }
+        }
+
+        let criteria = vec![
+            ReadinessCriterion {
+                name: "all_tasks_terminal".into(),
+                met: live.is_empty(),
+                detail: if live.is_empty() {
+                    format!("all {} task(s) pushed or cancelled", team_tasks.len())
+                } else {
+                    format!("{} live task(s): {}", live.len(), live.join(", "))
+                },
+            },
+            ReadinessCriterion {
+                name: "no_failed_tasks".into(),
+                met: failed.is_empty(),
+                detail: if failed.is_empty() {
+                    "no failed tasks".into()
+                } else {
+                    format!("{} failed: {}", failed.len(), failed.join(", "))
+                },
+            },
+            ReadinessCriterion {
+                name: "plans_released".into(),
+                met: unreleased.is_empty(),
+                detail: if plan_ids.is_empty() {
+                    "no plan bound".into()
+                } else if unreleased.is_empty() {
+                    format!("all {} bound plan(s) released", plan_ids.len())
+                } else {
+                    format!("unreleased: {}", unreleased.join(", "))
+                },
+            },
+            ReadinessCriterion {
+                name: "pushed_tasks_have_commits".into(),
+                met: pushed_no_commit.is_empty(),
+                detail: if pushed_no_commit.is_empty() {
+                    "all pushed tasks have a commit".into()
+                } else {
+                    format!("{} without commit: {}", pushed_no_commit.len(), pushed_no_commit.join(", "))
+                },
+            },
+        ];
+
+        let ready = criteria.iter().all(|c| c.met);
+        let mut report_lines = vec![
+            format!("# Production-Readiness: {} ({})", team.name, team.id),
+            String::new(),
+            format!("- Ready: **{}**", if ready { "YES" } else { "NO" }),
+            String::new(),
+            "## Criteria".to_string(),
+        ];
+        for c in &criteria {
+            report_lines.push(format!(
+                "- [{}] {} — {}",
+                if c.met { "x" } else { " " },
+                c.name,
+                c.detail
+            ));
+        }
+        report_lines.push(String::new());
+        report_lines.push("## Task status".to_string());
+        for (k, v) in &counts {
+            report_lines.push(format!("- {}: {}", k, v));
+        }
+
+        Ok(ReadinessReport {
+            team_id: team.id,
+            ready,
+            criteria,
+            task_counts: Value::Object(counts),
+            report_markdown: report_lines.join("\n"),
+            generated_at: now(),
+        })
     })
 }
 
@@ -3536,6 +3698,94 @@ mod tests {
         // Cleanup.
         let _ = cancel_task(&task.id);
         let _ = delete_task(&task.id);
+        let _ = delete_team(&team.id);
+    }
+
+    #[test]
+    fn production_readiness_assessment_on_agora() {
+        ensure_hub();
+        if AgoraHub::try_global().is_none() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let team = build_team(BuildTeamInput {
+            name: Some(format!(
+                "Ready {}",
+                uuid::Uuid::new_v4().simple().to_string()[..8].to_string()
+            )),
+            repo_path: Some(repo.to_string_lossy().to_string()),
+            workers: 1,
+            ..Default::default()
+        })
+        .unwrap();
+
+        // An empty team has no outstanding work → trivially ready.
+        let report = production_readiness(&team.id).unwrap();
+        assert!(report.ready, "empty team ready: {:?}", report.criteria);
+
+        // A live (open) task blocks readiness.
+        let task = create_task(CreateTaskInput {
+            team_id: team.id.clone(),
+            title: "Pending work".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let report = production_readiness(&team.id).unwrap();
+        assert!(!report.ready);
+        assert!(!report
+            .criteria
+            .iter()
+            .find(|c| c.name == "all_tasks_terminal")
+            .unwrap()
+            .met);
+
+        // Cancel → terminal → ready again.
+        cancel_task(&task.id).unwrap();
+        let report = production_readiness(&team.id).unwrap();
+        assert!(report.ready, "all terminal → ready: {:?}", report.criteria);
+
+        // Plan gate: a task bound to a draft plan keeps readiness false even
+        // when the task itself is terminal.
+        let plan = upsert_plan(UpsertPlanInput {
+            id: Some(format!(
+                "plan-ready-{}",
+                uuid::Uuid::new_v4().simple().to_string()[..8].to_string()
+            )),
+            ..Default::default()
+        })
+        .unwrap();
+        let task2 = create_task(CreateTaskInput {
+            team_id: team.id.clone(),
+            title: "Plan-bound work".into(),
+            plan_id: Some(plan.id.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+        cancel_task(&task2.id).unwrap();
+        let report = production_readiness(&team.id).unwrap();
+        assert!(!report.ready, "draft plan must block readiness");
+        assert!(!report
+            .criteria
+            .iter()
+            .find(|c| c.name == "plans_released")
+            .unwrap()
+            .met);
+
+        // Release the plan → ready.
+        release_plan(&plan.id, "tester", true).unwrap();
+        let report = production_readiness(&team.id).unwrap();
+        assert!(
+            report.ready,
+            "released plan + terminal tasks → ready: {:?}",
+            report.criteria
+        );
+        assert!(report.report_markdown.contains("Production-Readiness"));
+        assert!(report.report_markdown.contains("Criteria"));
+
+        let _ = delete_task(&task.id);
+        let _ = delete_task(&task2.id);
         let _ = delete_team(&team.id);
     }
 }

@@ -1833,6 +1833,10 @@ pub async fn dispatch(app: &AppHandle, cmd: &str, args: Value) -> Result<Value, 
                 _approved,
             ))
         }
+        "production_readiness" => {
+            let _team_id: String = web_runtime::decode_required(&args, "team_id", "teamId")?;
+            unwrap_result_json(crate::orchestrator::production_readiness(&_team_id))
+        }
         "pipeline_task_create" => {
             let _inp: crate::orchestrator::CreateTaskInput = web_runtime::decode_required(&args, "input", "input")?;
             unwrap_result_json(crate::orchestrator::create_task(_inp))
