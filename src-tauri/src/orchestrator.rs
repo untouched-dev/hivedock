@@ -713,6 +713,10 @@ pub struct CreateTaskInput {
     /// before this task can be assigned.
     #[serde(default)]
     pub depends_on: Vec<String>,
+    /// Plan this task belongs to (approval gate: the plan must be released
+    /// before this task can be assigned).
+    #[serde(default)]
+    pub plan_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -734,6 +738,10 @@ pub struct ConvertPlanInput {
     pub proposal_ids: Option<Vec<String>>,
     #[serde(default = "default_true")]
     pub only_approved: bool,
+    /// Optional plan to attach the created tasks to (approval gate applies:
+    /// the plan must be released before those tasks can be assigned).
+    #[serde(default)]
+    pub plan_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -741,6 +749,78 @@ pub struct ConvertPlanResult {
     pub created: Vec<PipelineTask>,
     pub skipped: usize,
     pub plan_markdown: String,
+}
+
+// ---------- Repo registration & plan versioning (Mission steps 1 & 7) ----------
+
+/// A registered repository the pipeline builds teams/tasks against. Captures
+/// URL, branch and current commit so the operator sees exactly which revision
+/// the workflow targets (Mission step 1: repository registration).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RepoRegistration {
+    pub id: String,
+    pub name: String,
+    pub url: Option<String>,
+    pub local_path: String,
+    pub branch: Option<String>,
+    pub commit_sha: Option<String>,
+    /// registered | active | archived
+    pub status: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct RegisterRepoInput {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub name: String,
+    #[serde(default)]
+    pub url: Option<String>,
+    pub local_path: String,
+    #[serde(default)]
+    pub branch: Option<String>,
+}
+
+/// A versioned implementation plan. `plan_json` carries phases, milestones,
+/// tasks with dependencies, acceptance criteria, QA, security,
+/// integration/deployment, docs and the production-readiness criteria. Plans
+/// are versioned (hd_plan_versions) and must be `released` before their tasks
+/// can run (approval gate, Mission steps 6-7).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ProjectPlan {
+    pub id: String,
+    pub repo_id: Option<String>,
+    pub team_id: Option<String>,
+    /// draft | confirmed | released | rejected
+    pub status: String,
+    pub current_version: i64,
+    pub plan_json: Value,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct UpsertPlanInput {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub repo_id: Option<String>,
+    #[serde(default)]
+    pub team_id: Option<String>,
+    #[serde(default)]
+    pub plan_json: Option<Value>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PlanVersion {
+    pub id: String,
+    pub plan_id: String,
+    pub version: i64,
+    pub plan_json: Value,
+    pub created_by: String,
+    pub note: String,
+    pub created_at: String,
 }
 
 // ---------- Agora store ----------
@@ -1127,6 +1207,411 @@ async fn proposal_list(
         .iter()
         .filter_map(|r| parse_proposal(&r.get::<_, String>(0)))
         .collect())
+}
+
+// ---------- Repo & plan store helpers ----------
+
+fn parse_repo(raw: &str) -> Option<RepoRegistration> {
+    serde_json::from_str::<RepoRegistration>(raw).ok()
+}
+fn parse_plan(raw: &str) -> Option<ProjectPlan> {
+    serde_json::from_str::<ProjectPlan>(raw).ok()
+}
+
+async fn repo_upsert(
+    pg: &crate::agora::AgoraPg,
+    repo: &RepoRegistration,
+    emit: bool,
+    event_type: &str,
+    payload: Value,
+) -> Result<(), String> {
+    let raw = serde_json::to_string(repo).map_err(|e| e.to_string())?;
+    let url_p = opt_str(&repo.url);
+    let branch_p = opt_str(&repo.branch);
+    let commit_p = opt_str(&repo.commit_sha);
+    let sql = "INSERT INTO hd_repos (id, name, url, local_path, branch, commit_sha, status, data_json, created_at, updated_at)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+               ON CONFLICT(id) DO UPDATE SET name=$2, url=$3, local_path=$4, branch=$5, commit_sha=$6, status=$7, data_json=$8, updated_at=$10";
+    let params: &[&(dyn ToSql + Sync)] = &[
+        &repo.id,
+        &repo.name,
+        &url_p,
+        &repo.local_path,
+        &branch_p,
+        &commit_p,
+        &repo.status,
+        &raw,
+        &repo.created_at,
+        &repo.updated_at,
+    ];
+    if emit {
+        state_with_event(pg, sql, params, event_type, "orchestrator", payload).await?;
+    } else {
+        pg.execute(sql, params).await?;
+    }
+    Ok(())
+}
+
+async fn repo_list(pg: &crate::agora::AgoraPg) -> Result<Vec<RepoRegistration>, String> {
+    let rows = pg
+        .query("SELECT data_json FROM hd_repos ORDER BY updated_at DESC LIMIT 500", &[])
+        .await?;
+    Ok(rows
+        .iter()
+        .filter_map(|r| parse_repo(&r.get::<_, String>(0)))
+        .collect())
+}
+
+async fn repo_get(
+    pg: &crate::agora::AgoraPg,
+    id: &str,
+) -> Result<Option<RepoRegistration>, String> {
+    let rows = pg
+        .query("SELECT data_json FROM hd_repos WHERE id = $1", &[&id])
+        .await?;
+    Ok(rows.first().and_then(|r| parse_repo(&r.get::<_, String>(0))))
+}
+
+async fn repo_delete(pg: &crate::agora::AgoraPg, id: &str) -> Result<bool, String> {
+    let n = state_with_event(
+        pg,
+        "DELETE FROM hd_repos WHERE id = $1",
+        &[&id],
+        "repo.deleted",
+        "orchestrator",
+        json!({ "id": id }),
+    )
+    .await?;
+    Ok(n > 0)
+}
+
+async fn plan_upsert(
+    pg: &crate::agora::AgoraPg,
+    plan: &ProjectPlan,
+    emit: bool,
+    event_type: &str,
+    payload: Value,
+) -> Result<(), String> {
+    let raw = serde_json::to_string(plan).map_err(|e| e.to_string())?;
+    let repo_id_p = opt_str(&plan.repo_id);
+    let team_id_p = opt_str(&plan.team_id);
+    let version = PgInt(plan.current_version);
+    let sql = "INSERT INTO hd_plans (id, repo_id, team_id, status, current_version, data_json, created_at, updated_at)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+               ON CONFLICT(id) DO UPDATE SET repo_id=$2, team_id=$3, status=$4, current_version=$5, data_json=$6, updated_at=$8";
+    let params: &[&(dyn ToSql + Sync)] = &[
+        &plan.id,
+        &repo_id_p,
+        &team_id_p,
+        &plan.status,
+        &version,
+        &raw,
+        &plan.created_at,
+        &plan.updated_at,
+    ];
+    if emit {
+        state_with_event(pg, sql, params, event_type, "orchestrator", payload).await?;
+    } else {
+        pg.execute(sql, params).await?;
+    }
+    Ok(())
+}
+
+async fn plan_list(pg: &crate::agora::AgoraPg) -> Result<Vec<ProjectPlan>, String> {
+    let rows = pg
+        .query("SELECT data_json FROM hd_plans ORDER BY updated_at DESC LIMIT 500", &[])
+        .await?;
+    Ok(rows
+        .iter()
+        .filter_map(|r| parse_plan(&r.get::<_, String>(0)))
+        .collect())
+}
+
+async fn plan_get(pg: &crate::agora::AgoraPg, id: &str) -> Result<Option<ProjectPlan>, String> {
+    let rows = pg
+        .query("SELECT data_json FROM hd_plans WHERE id = $1", &[&id])
+        .await?;
+    Ok(rows.first().and_then(|r| parse_plan(&r.get::<_, String>(0))))
+}
+
+async fn plan_version_list(
+    pg: &crate::agora::AgoraPg,
+    plan_id: &str,
+) -> Result<Vec<PlanVersion>, String> {
+    let rows = pg
+        .query(
+            "SELECT id, plan_id, version, plan_json, created_by, note, created_at
+             FROM hd_plan_versions WHERE plan_id = $1 ORDER BY version ASC",
+            &[&plan_id],
+        )
+        .await?;
+    Ok(rows
+        .iter()
+        .map(|r| PlanVersion {
+            id: r.get(0),
+            plan_id: r.get(1),
+            version: r.get::<_, PgInt>(2).0,
+            plan_json: serde_json::from_str(&r.get::<_, String>(3)).unwrap_or(Value::Null),
+            created_by: r.get(4),
+            note: r.get(5),
+            created_at: r.get(6),
+        })
+        .collect())
+}
+
+// ---------- Repo registration & plan versioning (public) ----------
+
+/// Read the current branch + commit of a git checkout (best-effort).
+fn git_head(path: &Path) -> (Option<String>, Option<String>) {
+    let branch = std::process::Command::new("git")
+        .args(["rev-parse", "--abbrev-ref", "HEAD"])
+        .current_dir(path)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty() && s != "HEAD");
+    let commit = std::process::Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(path)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty());
+    (branch, commit)
+}
+
+/// Register (or refresh) a repository the pipeline works against. Idempotent
+/// by id; captures branch + commit when the path is a git checkout.
+pub fn register_repo(input: RegisterRepoInput) -> Result<RepoRegistration, String> {
+    let hub = hub()?;
+    block_on_agora(async {
+        if input.name.trim().is_empty() {
+            return Err("repo name is required".into());
+        }
+        let local = input.local_path.trim();
+        if local.is_empty() {
+            return Err("repo local_path is required".into());
+        }
+        let path = Path::new(local);
+        if !path.is_dir() {
+            return Err(format!("local_path is not a directory: {local}"));
+        }
+        let (branch, commit) = git_head(path);
+        let ts = now();
+        let id = match input.id.as_deref().map(str::trim) {
+            Some(id) if !id.is_empty() => id.to_string(),
+            _ => format!("repo-{}", slugify(&input.name)),
+        };
+        let existing = repo_get(&hub.pg, &id).await?;
+        let repo = RepoRegistration {
+            id: id.clone(),
+            name: input.name.trim().to_string(),
+            url: input.url.filter(|s| !s.trim().is_empty()),
+            local_path: local.to_string(),
+            branch: branch.or_else(|| input.branch.filter(|s| !s.trim().is_empty())),
+            commit_sha: commit.or_else(|| existing.as_ref().and_then(|r| r.commit_sha.clone())),
+            status: existing
+                .as_ref()
+                .map(|r| r.status.clone())
+                .unwrap_or_else(|| "registered".into()),
+            created_at: existing
+                .as_ref()
+                .map(|r| r.created_at.clone())
+                .unwrap_or_else(|| ts.clone()),
+            updated_at: ts,
+        };
+        repo_upsert(
+            &hub.pg,
+            &repo,
+            true,
+            "repo.registered",
+            json!({ "id": repo.id, "name": repo.name, "commit": repo.commit_sha }),
+        )
+        .await?;
+        Ok(repo)
+    })
+}
+
+pub fn list_repos() -> Result<Vec<RepoRegistration>, String> {
+    let hub = hub()?;
+    block_on_agora(async { repo_list(&hub.pg).await })
+}
+
+pub fn get_repo(id: &str) -> Result<Option<RepoRegistration>, String> {
+    let hub = hub()?;
+    let id = id.to_string();
+    block_on_agora(async { repo_get(&hub.pg, &id).await })
+}
+
+pub fn delete_repo(id: &str) -> Result<bool, String> {
+    let hub = hub()?;
+    let id = id.to_string();
+    block_on_agora(async { repo_delete(&hub.pg, &id).await })
+}
+
+/// Create or update a plan (draft by default). Versions are saved separately
+/// via [`save_plan_version`].
+pub fn upsert_plan(input: UpsertPlanInput) -> Result<ProjectPlan, String> {
+    let hub = hub()?;
+    block_on_agora(async {
+        let ts = now();
+        let id = match input.id.as_deref().map(str::trim) {
+            Some(id) if !id.is_empty() => id.to_string(),
+            _ => format!("plan-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
+        };
+        let existing = plan_get(&hub.pg, &id).await?;
+        let plan = ProjectPlan {
+            id: id.clone(),
+            repo_id: input.repo_id.or_else(|| existing.as_ref().and_then(|p| p.repo_id.clone())),
+            team_id: input.team_id.or_else(|| existing.as_ref().and_then(|p| p.team_id.clone())),
+            status: existing
+                .as_ref()
+                .map(|p| p.status.clone())
+                .unwrap_or_else(|| "draft".into()),
+            current_version: existing.as_ref().map(|p| p.current_version).unwrap_or(0),
+            plan_json: input.plan_json.unwrap_or_else(|| {
+                existing
+                    .as_ref()
+                    .map(|p| p.plan_json.clone())
+                    .unwrap_or_else(|| json!({}))
+            }),
+            created_at: existing
+                .as_ref()
+                .map(|p| p.created_at.clone())
+                .unwrap_or_else(|| ts.clone()),
+            updated_at: ts,
+        };
+        plan_upsert(&hub.pg, &plan, true, "plan.upserted", json!({ "id": plan.id })).await?;
+        Ok(plan)
+    })
+}
+
+pub fn get_plan(id: &str) -> Result<Option<ProjectPlan>, String> {
+    let hub = hub()?;
+    let id = id.to_string();
+    block_on_agora(async { plan_get(&hub.pg, &id).await })
+}
+
+pub fn list_plans() -> Result<Vec<ProjectPlan>, String> {
+    let hub = hub()?;
+    block_on_agora(async { plan_list(&hub.pg).await })
+}
+
+/// Save a new immutable version of a plan (Mission step 7: every plan version
+/// is stored in Agora). Bumps `current_version` and stamps the version row in
+/// one transaction.
+pub fn save_plan_version(
+    plan_id: &str,
+    plan_json: Value,
+    created_by: &str,
+    note: &str,
+) -> Result<PlanVersion, String> {
+    let hub = hub()?;
+    let plan_id = plan_id.to_string();
+    let created_by = created_by.to_string();
+    let note = note.to_string();
+    block_on_agora(async {
+        let mut plan = plan_get(&hub.pg, &plan_id)
+            .await?
+            .ok_or_else(|| format!("plan '{plan_id}' not found"))?;
+        let version = plan.current_version + 1;
+        plan.plan_json = plan_json.clone();
+        plan.current_version = version;
+        plan.updated_at = now();
+        let ver = PlanVersion {
+            id: format!("planver-{}", uuid::Uuid::new_v4().simple()),
+            plan_id: plan_id.clone(),
+            version,
+            plan_json: plan_json.clone(),
+            created_by: created_by.clone(),
+            note: note.clone(),
+            created_at: now(),
+        };
+        let ver_plan_json = serde_json::to_string(&ver.plan_json).unwrap_or_else(|_| "{}".into());
+        let raw_plan = serde_json::to_string(&plan).map_err(|e| e.to_string())?;
+        let repo_id_p = opt_str(&plan.repo_id);
+        let team_id_p = opt_str(&plan.team_id);
+        let vv = PgInt(ver.version);
+        let pv = PgInt(plan.current_version);
+        for attempt in 0..3u32 {
+            let result: Result<PlanVersion, String> = async {
+                let seq = hub.pg.next_event_seq().await?;
+                let mut c = hub.pg.acquire().await.map_err(|e| e.to_string())?;
+                let tx = c.transaction().await.map_err(|e| e.to_string())?;
+                tx.execute(
+                    "INSERT INTO hd_plan_versions (id, plan_id, version, plan_json, created_by, note, created_at)
+                     VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(id) DO NOTHING",
+                    &[&ver.id, &ver.plan_id, &vv, &ver_plan_json, &ver.created_by, &ver.note, &ver.created_at],
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+                tx.execute(
+                    "INSERT INTO hd_plans (id, repo_id, team_id, status, current_version, data_json, created_at, updated_at)
+                     VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+                     ON CONFLICT(id) DO UPDATE SET repo_id=$2, team_id=$3, status=$4, current_version=$5, data_json=$6, updated_at=$8",
+                    &[&plan.id, &repo_id_p, &team_id_p, &plan.status, &pv, &raw_plan, &plan.created_at, &plan.updated_at],
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+                let ev = events::insert_event_row_tx(
+                    &tx,
+                    seq,
+                    "orchestrator",
+                    "plan.versioned",
+                    &created_by,
+                    None,
+                    json!({ "plan_id": plan_id, "version": ver.version, "note": note }),
+                )
+                .await?;
+                tx.commit().await.map_err(|e| e.to_string())?;
+                events::broadcast_event(&ev);
+                Ok(ver.clone())
+            }
+            .await;
+            match result {
+                Ok(v) => return Ok(v),
+                Err(e) if conn_err(&e) && attempt < 2 => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        unreachable!("retry loop always returns")
+    })
+}
+
+pub fn list_plan_versions(plan_id: &str) -> Result<Vec<PlanVersion>, String> {
+    let hub = hub()?;
+    let plan_id = plan_id.to_string();
+    block_on_agora(async { plan_version_list(&hub.pg, &plan_id).await })
+}
+
+/// Release (or reject) a plan — the approval gate (Mission step 7). Only a
+/// `released` plan lets its tasks be assigned.
+pub fn release_plan(
+    plan_id: &str,
+    approved_by: &str,
+    approved: bool,
+) -> Result<ProjectPlan, String> {
+    let hub = hub()?;
+    let plan_id = plan_id.to_string();
+    let approved_by = approved_by.to_string();
+    block_on_agora(async {
+        let mut plan = plan_get(&hub.pg, &plan_id)
+            .await?
+            .ok_or_else(|| format!("plan '{plan_id}' not found"))?;
+        plan.status = if approved { "released" } else { "rejected" }.into();
+        plan.updated_at = now();
+        plan_upsert(
+            &hub.pg,
+            &plan,
+            true,
+            if approved { "plan.released" } else { "plan.rejected" },
+            json!({ "id": plan.id, "approved": approved, "by": approved_by }),
+        )
+        .await?;
+        Ok(plan)
+    })
 }
 
 // ---------- Public sync API (Agora-backed) ----------
@@ -1554,7 +2039,7 @@ async fn do_create_task(
             review_note: None,
             commit_sha: None,
             depends_on: input.depends_on,
-            plan_id: None,
+            plan_id: input.plan_id,
             lease_until: None,
             heartbeat_at: None,
             attempt: 0,
@@ -1615,6 +2100,22 @@ pub fn assign_task(task_id: &str, agent_id: &str) -> Result<PipelineTask, String
                 "task '{task_id}' is in status '{}'; only open/rejected/failed tasks can be assigned",
                 task.status
             ));
+        }
+        // Approval gate: a task bound to a plan may only run once that plan
+        // has been released (Mission step 7). Tasks without a plan_id are
+        // unaffected (backward compatible).
+        if let Some(plan_id) = task.plan_id.as_deref() {
+            let plan = plan_get(&hub.pg, plan_id)
+                .await?
+                .ok_or_else(|| {
+                    format!("task '{task_id}' references plan '{plan_id}' which was not found")
+                })?;
+            if plan.status != "released" {
+                return Err(format!(
+                    "task '{task_id}' belongs to plan '{plan_id}' in status '{}' — release the plan (approval gate) before assigning its tasks",
+                    plan.status
+                ));
+            }
         }
         let agent = agent_get(&hub.pg, &agent_id)
             .await?
@@ -2296,6 +2797,7 @@ pub fn convert_plan(input: ConvertPlanInput) -> Result<ConvertPlanResult, String
                     task_type: "feat".into(),
                     priority: "medium".into(),
                     depends_on: Vec::new(),
+                    plan_id: input.plan_id.clone(),
                 },
             )
             .await?;
@@ -2774,6 +3276,7 @@ mod tests {
             team_id: team.id.clone(),
             proposal_ids: None,
             only_approved: true,
+            plan_id: None,
         })
         .unwrap();
         assert_eq!(result.created.len(), 1, "only the approved proposal converts");
@@ -2916,5 +3419,123 @@ mod tests {
                 && types.contains(&"agent.deleted".to_string()),
             "orchestrator transitions must land in hd_events: {types:?}"
         );
+    }
+
+    #[test]
+    fn repo_registration_roundtrip_on_agora() {
+        ensure_hub();
+        if AgoraHub::try_global().is_none() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::process::Command::new("git").arg("init").current_dir(&repo).output().unwrap();
+        std::fs::write(repo.join("README.md"), "# Demo\n").unwrap();
+        std::process::Command::new("git").args(["add", "-A"]).current_dir(&repo).output().unwrap();
+        std::process::Command::new("git")
+            .args(["-c", "user.name=Test", "-c", "user.email=t@example.com", "commit", "-m", "init"])
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+
+        let uniq = uuid::Uuid::new_v4().simple().to_string()[..8].to_string();
+        let reg = register_repo(RegisterRepoInput {
+            id: Some(format!("repo-reg-{uniq}")),
+            name: "Registration Test".into(),
+            url: Some("https://example.test/repo.git".into()),
+            local_path: repo.to_string_lossy().to_string(),
+            branch: None,
+        })
+        .unwrap();
+        assert!(reg.commit_sha.is_some(), "git HEAD captured");
+        assert!(reg.branch.is_some());
+        // Idempotent re-register keeps the id and refreshes.
+        let reg2 = register_repo(RegisterRepoInput {
+            id: Some(reg.id.clone()),
+            name: "Registration Test".into(),
+            url: None,
+            local_path: repo.to_string_lossy().to_string(),
+            branch: None,
+        })
+        .unwrap();
+        assert_eq!(reg2.id, reg.id);
+        assert!(list_repos().unwrap().iter().any(|r| r.id == reg.id));
+        assert!(get_repo(&reg.id).unwrap().is_some());
+        assert!(delete_repo(&reg.id).unwrap());
+        assert!(get_repo(&reg.id).unwrap().is_none());
+    }
+
+    #[test]
+    fn plan_versioning_and_approval_gate_on_agora() {
+        ensure_hub();
+        if AgoraHub::try_global().is_none() {
+            return;
+        }
+        // A fresh plan starts as draft at version 0.
+        let plan = upsert_plan(UpsertPlanInput {
+            id: Some(format!(
+                "plan-apg-{}",
+                uuid::Uuid::new_v4().simple().to_string()[..8].to_string()
+            )),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(plan.status, "draft");
+        assert_eq!(plan.current_version, 0);
+
+        // Two immutable versions; current_version tracks the latest.
+        let v1 = save_plan_version(&plan.id, json!({"phase": 1}), "tester", "v1").unwrap();
+        assert_eq!(v1.version, 1);
+        let v2 = save_plan_version(&plan.id, json!({"phase": 2}), "tester", "v2").unwrap();
+        assert_eq!(v2.version, 2);
+        assert_eq!(list_plan_versions(&plan.id).unwrap().len(), 2);
+        assert_eq!(get_plan(&plan.id).unwrap().unwrap().current_version, 2);
+
+        // A task bound to the draft plan must be blocked by the approval gate.
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let team = build_team(BuildTeamInput {
+            name: Some(format!(
+                "Gate {}",
+                uuid::Uuid::new_v4().simple().to_string()[..8].to_string()
+            )),
+            repo_path: Some(repo.to_string_lossy().to_string()),
+            workers: 1,
+            ..Default::default()
+        })
+        .unwrap();
+        let worker_id = team
+            .agent_ids
+            .iter()
+            .find(|id| id.contains("-worker-"))
+            .cloned()
+            .expect("worker agent");
+        let task = create_task(CreateTaskInput {
+            team_id: team.id.clone(),
+            title: "Gated task".into(),
+            plan_id: Some(plan.id.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(task.plan_id.as_deref(), Some(plan.id.as_str()));
+
+        let err = assign_task(&task.id, &worker_id).unwrap_err();
+        assert!(err.contains("release the plan"), "draft plan must block: {err}");
+
+        // Release the plan → the gate opens (assignment no longer blocked by it).
+        assert_eq!(release_plan(&plan.id, "tester", true).unwrap().status, "released");
+        if let Err(e) = assign_task(&task.id, &worker_id) {
+            assert!(
+                !e.contains("release the plan"),
+                "gate must be open after release: {e}"
+            );
+        }
+
+        // Cleanup.
+        let _ = cancel_task(&task.id);
+        let _ = delete_task(&task.id);
+        let _ = delete_team(&team.id);
     }
 }

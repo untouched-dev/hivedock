@@ -1784,6 +1784,55 @@ pub async fn dispatch(app: &AppHandle, cmd: &str, args: Value) -> Result<Value, 
         "pipeline_status" => {
             unwrap_result_json(crate::orchestrator::pipeline_status())
         }
+        // Repo registration + plan versioning + approval gate (Mission steps 1 & 7).
+        "repo_register" => {
+            let _inp: crate::orchestrator::RegisterRepoInput = web_runtime::decode_required(&args, "input", "input")?;
+            unwrap_result_json(crate::orchestrator::register_repo(_inp))
+        }
+        "repo_list" => {
+            unwrap_result_json(crate::orchestrator::list_repos())
+        }
+        "repo_delete" => {
+            let _id: String = web_runtime::decode_required(&args, "id", "id")?;
+            unwrap_result_json(crate::orchestrator::delete_repo(&_id))
+        }
+        "plan_upsert" => {
+            let _inp: crate::orchestrator::UpsertPlanInput = web_runtime::decode_required(&args, "input", "input")?;
+            unwrap_result_json(crate::orchestrator::upsert_plan(_inp))
+        }
+        "plan_list" => {
+            unwrap_result_json(crate::orchestrator::list_plans())
+        }
+        "plan_get" => {
+            let _id: String = web_runtime::decode_required(&args, "id", "id")?;
+            unwrap_result_json(crate::orchestrator::get_plan(&_id))
+        }
+        "plan_version_save" => {
+            let _plan_id: String = web_runtime::decode_required(&args, "plan_id", "planId")?;
+            let _plan_json: serde_json::Value = web_runtime::decode_required(&args, "plan_json", "planJson")?;
+            let _created_by: Option<String> = web_runtime::decode_optional(&args, "created_by", "createdBy")?;
+            let _note: Option<String> = web_runtime::decode_optional(&args, "note", "note")?;
+            unwrap_result_json(crate::orchestrator::save_plan_version(
+                &_plan_id,
+                _plan_json,
+                _created_by.as_deref().unwrap_or("operator"),
+                _note.as_deref().unwrap_or(""),
+            ))
+        }
+        "plan_versions_list" => {
+            let _plan_id: String = web_runtime::decode_required(&args, "plan_id", "planId")?;
+            unwrap_result_json(crate::orchestrator::list_plan_versions(&_plan_id))
+        }
+        "plan_release" => {
+            let _plan_id: String = web_runtime::decode_required(&args, "plan_id", "planId")?;
+            let _approved: bool = web_runtime::decode_required(&args, "approved", "approved")?;
+            let _approved_by: Option<String> = web_runtime::decode_optional(&args, "approved_by", "approvedBy")?;
+            unwrap_result_json(crate::orchestrator::release_plan(
+                &_plan_id,
+                _approved_by.as_deref().unwrap_or("operator"),
+                _approved,
+            ))
+        }
         "pipeline_task_create" => {
             let _inp: crate::orchestrator::CreateTaskInput = web_runtime::decode_required(&args, "input", "input")?;
             unwrap_result_json(crate::orchestrator::create_task(_inp))

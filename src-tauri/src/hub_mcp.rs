@@ -82,6 +82,9 @@ fn required_scope_for_tool(name: &str) -> &'static str {
         "team_build" | "team_upsert" | "team_delete" | "task_create" | "task_assign"
         | "task_sync" | "task_review" | "task_push" | "task_cancel" | "task_delete" => "workspace:write",
         "team_list" | "pipeline_status" => "mcp:read",
+        // Repo registration + plan versioning + approval gate (Mission steps 1 & 7).
+        "repo_register" | "repo_delete" | "plan_upsert" | "plan_version_save" | "plan_release" => "workspace:write",
+        "repo_list" | "plan_list" | "plan_get" | "plan_versions_list" => "mcp:read",
         _ => "mcp:write",
     }
 }
@@ -997,6 +1000,88 @@ fn mcp_tools_list() -> Value {
             "description": "Live pipeline snapshot: syncs assigned/running tasks from the runner queue first, then reports teams, tasks, per-status counts, per-agent load (respecting the one-task invariant) and worker queue state.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         }),
+        // Repo registration + plan versioning + approval gate (Mission steps 1 & 7).
+        json!({
+            "name": "repo_register",
+            "description": "Register (or refresh) a repository the pipeline works against. Idempotent by id; captures the git branch + HEAD commit when the path is a checkout. The operator's first step: add the repo the workflow targets.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string" },
+                    "name": { "type": "string" },
+                    "url": { "type": "string" },
+                    "local_path": { "type": "string" },
+                    "branch": { "type": "string" }
+                },
+                "required": ["name", "local_path"], "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "repo_list",
+            "description": "List all registered repositories with URL, branch and captured HEAD commit.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        }),
+        json!({
+            "name": "repo_delete",
+            "description": "Delete a registered repository by id.",
+            "inputSchema": { "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"], "additionalProperties": false }
+        }),
+        json!({
+            "name": "plan_upsert",
+            "description": "Create or update an implementation plan (draft by default). The plan document carries phases, milestones, tasks with dependencies, acceptance criteria, QA, security, integration/deployment, docs and the production-readiness criteria. Versions are saved separately via plan_version_save.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string" },
+                    "repo_id": { "type": "string" },
+                    "team_id": { "type": "string" },
+                    "plan_json": { "type": "object" }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "plan_list",
+            "description": "List all plans with status (draft/confirmed/released/rejected) and current version.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        }),
+        json!({
+            "name": "plan_get",
+            "description": "Fetch a single plan by id (document + status + current version).",
+            "inputSchema": { "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"], "additionalProperties": false }
+        }),
+        json!({
+            "name": "plan_version_save",
+            "description": "Save a new immutable version of a plan (every plan version is stored in Agora). Bumps current_version and stamps the version row atomically.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "plan_id": { "type": "string" },
+                    "plan_json": { "type": "object" },
+                    "created_by": { "type": "string" },
+                    "note": { "type": "string" }
+                },
+                "required": ["plan_id", "plan_json"], "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "plan_versions_list",
+            "description": "List all stored versions of a plan (ascending).",
+            "inputSchema": { "type": "object", "properties": { "plan_id": { "type": "string" } }, "required": ["plan_id"], "additionalProperties": false }
+        }),
+        json!({
+            "name": "plan_release",
+            "description": "Release (or reject) a plan — the approval gate. Only a released plan lets its tasks be assigned; tasks bound to a draft/rejected plan are blocked until release.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "plan_id": { "type": "string" },
+                    "approved_by": { "type": "string" },
+                    "approved": { "type": "boolean" }
+                },
+                "required": ["plan_id", "approved"], "additionalProperties": false
+            }
+        }),
     ]);
     let mut seen: HashSet<String> = tools
         .iter()
@@ -1651,6 +1736,84 @@ async fn handle_single_mcp(
                     crate::orchestrator::pipeline_status()
                         .and_then(|v| serde_json::to_string_pretty(&v).map_err(|e| e.to_string()))
                 }
+                "repo_register" => {
+                    match serde_json::from_value::<crate::orchestrator::RegisterRepoInput>(args.clone())
+                    {
+                        Ok(inp) => crate::orchestrator::register_repo(inp)
+                            .and_then(|r| serde_json::to_string_pretty(&r).map_err(|e| e.to_string())),
+                        Err(e) => Err(format!("Invalid arguments: {e}")),
+                    }
+                }
+                "repo_list" => {
+                    crate::orchestrator::list_repos()
+                        .and_then(|v| serde_json::to_string_pretty(&v).map_err(|e| e.to_string()))
+                }
+                "repo_delete" => {
+                    let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                    if id.is_empty() {
+                        Err("id is required".into())
+                    } else {
+                        crate::orchestrator::delete_repo(id).map(|b| format!("repo {id} deleted: {b}"))
+                    }
+                }
+                "plan_upsert" => {
+                    match serde_json::from_value::<crate::orchestrator::UpsertPlanInput>(args.clone())
+                    {
+                        Ok(inp) => crate::orchestrator::upsert_plan(inp)
+                            .and_then(|r| serde_json::to_string_pretty(&r).map_err(|e| e.to_string())),
+                        Err(e) => Err(format!("Invalid arguments: {e}")),
+                    }
+                }
+                "plan_list" => {
+                    crate::orchestrator::list_plans()
+                        .and_then(|v| serde_json::to_string_pretty(&v).map_err(|e| e.to_string()))
+                }
+                "plan_get" => {
+                    let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                    if id.is_empty() {
+                        Err("id is required".into())
+                    } else {
+                        crate::orchestrator::get_plan(id)
+                            .and_then(|opt| serde_json::to_string_pretty(&opt).map_err(|e| e.to_string()))
+                    }
+                }
+                "plan_version_save" => {
+                    let plan_id = args.get("plan_id").and_then(|v| v.as_str()).unwrap_or("");
+                    if plan_id.is_empty() {
+                        Err("plan_id is required".into())
+                    } else {
+                        let plan_json = args
+                            .get("plan_json")
+                            .cloned()
+                            .unwrap_or_else(|| json!({}));
+                        let created_by =
+                            args.get("created_by").and_then(|v| v.as_str()).unwrap_or("operator");
+                        let note = args.get("note").and_then(|v| v.as_str()).unwrap_or("");
+                        crate::orchestrator::save_plan_version(plan_id, plan_json, created_by, note)
+                            .and_then(|r| serde_json::to_string_pretty(&r).map_err(|e| e.to_string()))
+                    }
+                }
+                "plan_versions_list" => {
+                    let plan_id = args.get("plan_id").and_then(|v| v.as_str()).unwrap_or("");
+                    if plan_id.is_empty() {
+                        Err("plan_id is required".into())
+                    } else {
+                        crate::orchestrator::list_plan_versions(plan_id)
+                            .and_then(|v| serde_json::to_string_pretty(&v).map_err(|e| e.to_string()))
+                    }
+                }
+                "plan_release" => {
+                    let plan_id = args.get("plan_id").and_then(|v| v.as_str()).unwrap_or("");
+                    if plan_id.is_empty() {
+                        Err("plan_id is required".into())
+                    } else {
+                        let approved = args.get("approved").and_then(|v| v.as_bool()).unwrap_or(false);
+                        let approved_by =
+                            args.get("approved_by").and_then(|v| v.as_str()).unwrap_or("operator");
+                        crate::orchestrator::release_plan(plan_id, approved_by, approved)
+                            .and_then(|r| serde_json::to_string_pretty(&r).map_err(|e| e.to_string()))
+                    }
+                }
                 other if k2p_catalog::is_k2p_tool(other) => {
                     match K2pStore::open_default() {
                         Ok(store) => store
@@ -1763,7 +1926,7 @@ mod tests {
     fn mcp_tools_list_exposes_all_hub_tsk_sharbh_and_279_k2p_tools() {
         let payload = mcp_tools_list();
         let tools = payload["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 352);
+        assert_eq!(tools.len(), 361);
         let names: HashSet<&str> = tools
             .iter()
             .filter_map(|t| t["name"].as_str())
