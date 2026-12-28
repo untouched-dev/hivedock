@@ -48,11 +48,11 @@ async fn agora_pg_migrations_events_jobs_and_cas_claims() {
         .expect("connect throwaway Agora PG :19081");
 
     // 1. Migrations run cleanly & are idempotent
-    let first = pg.run_migrations().await.expect("run migrations v001..v008");
+    let first = pg.run_migrations().await.expect("run migrations v001..v009");
     let second = pg.run_migrations().await.expect("idempotent migrations");
     assert!(second.is_empty(), "re-running migrations must be a no-op (first={first:?})");
     let ver = pg.health_check().await.expect("pg health");
-    assert_eq!(ver, 8, "all 8 migrations applied");
+    assert_eq!(ver, 9, "all 9 migrations applied");
 
     // 2. Durable event log: monotonic seq + Principal scope filtering
     let e1 = events::append_event(&pg, "workspace", "issue.created", "user:a", Some("proj-a"), json!({"k":"A-1"}))

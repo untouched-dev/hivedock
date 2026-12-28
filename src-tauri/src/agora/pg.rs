@@ -1,4 +1,4 @@
-//! Agora PostgreSQL Wire v3 adapter & versioned schema migrations (`v001`..`v008`).
+//! Agora PostgreSQL Wire v3 adapter & versioned schema migrations (`v001`..`v009`).
 //!
 //! Compatibility notes verified against `bkg-agora.zig` (Phase 0 Audit):
 //! - Agora strips `FOR UPDATE SKIP LOCKED` (`sqlite_compat.zig:1295`).
@@ -9,7 +9,7 @@
 //! - Uses portable SQL types: `TEXT`, `INTEGER`, `REAL`, `BOOLEAN`.
 
 use chrono::Utc;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use tokio::sync::{Mutex, Semaphore};
 use tokio_postgres::types::{accepts, to_sql_checked, FromSql, IsNull, ToSql, Type};
 use tokio_postgres::{Client, NoTls, Row};
@@ -72,11 +72,36 @@ impl<'a> FromSql<'a> for PgInt {
     accepts!(INT4, INT8, INT2, TEXT, VARCHAR, UNKNOWN);
 }
 
+/// Process-global IO-driver runtime for pooled PG connections. Connection
+/// driver tasks must outlive any individual caller runtime — the synchronous
+/// bridge in `block_on_agora` uses short-lived runtimes, and spawning the
+/// drivers there killed pooled connections with the first caller runtime
+/// ("connection closed" on later queries).
+///
+/// The runtime lives in a `static` (never dropped, so it is never dropped
+/// from an async context — which tokio forbids) and is shared by every
+/// `AgoraPg` clone via `Arc`. Two workers multiplex all connection I/O.
+fn driver_runtime() -> Arc<tokio::runtime::Runtime> {
+    static RT: OnceLock<Arc<tokio::runtime::Runtime>> = OnceLock::new();
+    RT.get_or_init(|| {
+        Arc::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .expect("agora pg driver runtime"),
+        )
+    })
+    .clone()
+}
+
 #[derive(Clone)]
 pub struct AgoraPg {
     url: String,
     idle: Arc<Mutex<Vec<Client>>>,
     permits: Arc<Semaphore>,
+    /// Shared process-global IO-driver runtime (see `driver_runtime`).
+    driver_rt: Arc<tokio::runtime::Runtime>,
 }
 
 pub struct PooledClient<'a> {
@@ -110,12 +135,43 @@ impl<'a> Drop for PooledClient<'a> {
     }
 }
 
+impl<'a> PooledClient<'a> {
+    /// Discard the connection without returning it to the idle pool. Used
+    /// after a connection-level failure: the socket is dead, so the next
+    /// acquire must open a fresh one instead of reusing it.
+    pub fn kill(mut self) {
+        self.client = None;
+    }
+}
+
+/// Connection-level failures (server closed the socket, driver task died).
+/// These must be distinguished from database errors: a dead connection is
+/// discarded and the operation retried on a fresh one; a DB error is real.
+fn is_conn_error(e: &tokio_postgres::Error) -> bool {
+    let m = e.to_string().to_lowercase();
+    m.contains("connection closed")
+        || m.contains("error communicating")
+        || m.contains("broken pipe")
+        || m.contains("connection reset")
+        || m.contains("server closed")
+}
+
+fn is_conn_error_str(e: &str) -> bool {
+    let m = e.to_lowercase();
+    m.contains("connection closed")
+        || m.contains("error communicating")
+        || m.contains("broken pipe")
+        || m.contains("connection reset")
+        || m.contains("server closed")
+}
+
 impl AgoraPg {
     pub async fn connect(url: &str, max_size: usize) -> Result<Self, AgoraPgError> {
         let pool = Self {
             url: url.to_string(),
             idle: Arc::new(Mutex::new(Vec::new())),
             permits: Arc::new(Semaphore::new(max_size.max(1))),
+            driver_rt: driver_runtime(),
         };
         // Verify connectivity immediately.
         let c = pool.acquire().await?;
@@ -128,7 +184,11 @@ impl AgoraPg {
         let (client, connection) = tokio_postgres::connect(&self.url, NoTls)
             .await
             .map_err(|e| format!("agora pg connect: {e}"))?;
-        tokio::spawn(async move {
+        // Spawn the driver on the dedicated long-lived runtime, never on the
+        // caller's (possibly short-lived) runtime — otherwise pooled
+        // connections die with the first caller runtime ("connection closed").
+        let rt = self.driver_rt.clone();
+        rt.spawn(async move {
             if let Err(e) = connection.await {
                 eprintln!("[agora-pg] connection error: {e}");
             }
@@ -168,14 +228,27 @@ impl AgoraPg {
         sql: &str,
         params: &[&(dyn ToSql + Sync)],
     ) -> Result<u64, AgoraPgError> {
-        let c = self.acquire().await?;
-        c.execute(sql, params).await.map_err(|e| {
-            if let Some(dbe) = e.as_db_error() {
-                format!("agora pg execute [{:?}]: {}", dbe.code(), dbe.message())
-            } else {
-                format!("agora pg execute: {e}")
+        // Dead-connection retry: the server may drop idle/loaded sockets;
+        // discard the dead connection and retry on a fresh one (never surface
+        // "connection closed" to callers for a transient socket death).
+        for attempt in 0..3u32 {
+            let c = self.acquire().await?;
+            match c.execute(sql, params).await {
+                Ok(n) => return Ok(n),
+                Err(e) if is_conn_error(&e) && attempt < 2 => {
+                    c.kill();
+                    continue;
+                }
+                Err(e) => {
+                    return Err(if let Some(dbe) = e.as_db_error() {
+                        format!("agora pg execute [{:?}]: {}", dbe.code(), dbe.message())
+                    } else {
+                        format!("agora pg execute: {e}")
+                    })
+                }
             }
-        })
+        }
+        unreachable!("retry loop always returns")
     }
 
     pub async fn query(
@@ -183,10 +256,18 @@ impl AgoraPg {
         sql: &str,
         params: &[&(dyn ToSql + Sync)],
     ) -> Result<Vec<Row>, AgoraPgError> {
-        let c = self.acquire().await?;
-        c.query(sql, params)
-            .await
-            .map_err(|e| format!("agora pg query: {e}"))
+        for attempt in 0..3u32 {
+            let c = self.acquire().await?;
+            match c.query(sql, params).await {
+                Ok(rows) => return Ok(rows),
+                Err(e) if is_conn_error(&e) && attempt < 2 => {
+                    c.kill();
+                    continue;
+                }
+                Err(e) => return Err(format!("agora pg query: {e}")),
+            }
+        }
+        unreachable!("retry loop always returns")
     }
 
     pub async fn query_opt(
@@ -194,17 +275,33 @@ impl AgoraPg {
         sql: &str,
         params: &[&(dyn ToSql + Sync)],
     ) -> Result<Option<Row>, AgoraPgError> {
-        let c = self.acquire().await?;
-        c.query_opt(sql, params)
-            .await
-            .map_err(|e| format!("agora pg query_opt: {e}"))
+        for attempt in 0..3u32 {
+            let c = self.acquire().await?;
+            match c.query_opt(sql, params).await {
+                Ok(row) => return Ok(row),
+                Err(e) if is_conn_error(&e) && attempt < 2 => {
+                    c.kill();
+                    continue;
+                }
+                Err(e) => return Err(format!("agora pg query_opt: {e}")),
+            }
+        }
+        unreachable!("retry loop always returns")
     }
 
     pub async fn batch_execute(&self, sql: &str) -> Result<(), AgoraPgError> {
-        let c = self.acquire().await?;
-        c.batch_execute(sql)
-            .await
-            .map_err(|e| format!("agora pg batch_execute: {e}"))
+        for attempt in 0..3u32 {
+            let c = self.acquire().await?;
+            match c.batch_execute(sql).await {
+                Ok(()) => return Ok(()),
+                Err(e) if is_conn_error(&e) && attempt < 2 => {
+                    c.kill();
+                    continue;
+                }
+                Err(e) => return Err(format!("agora pg batch_execute: {e}")),
+            }
+        }
+        unreachable!("retry loop always returns")
     }
 
     pub async fn health_check(&self) -> Result<i64, AgoraPgError> {
@@ -220,7 +317,7 @@ impl AgoraPg {
         Ok(rows.first().map(|r| r.get::<_, PgInt>(0).0).unwrap_or(0))
     }
 
-    /// Run all versioned idempotent schema migrations (`v001`..`v008`).
+    /// Run all versioned idempotent schema migrations (`v001`..`v009`).
     pub async fn run_migrations(&self) -> Result<Vec<i64>, AgoraPgError> {
         self.batch_execute(
             "CREATE TABLE IF NOT EXISTS hd_schema_migrations (
@@ -271,48 +368,79 @@ impl AgoraPg {
         Ok(newly_applied)
     }
 
-    /// Allocate the next monotonic event sequence number atomically.
+    /// Allocate the next monotonic event sequence number atomically, with
+    /// dead-connection retry (the server may drop sockets under load).
     pub async fn next_event_seq(&self) -> Result<i64, AgoraPgError> {
-        let mut c = self.acquire().await?;
-        let tx = c
-            .transaction()
-            .await
-            .map_err(|e| format!("agora pg tx start: {e}"))?;
-        let row = tx
-            .query_opt("SELECT next_seq FROM hd_event_seq WHERE id = 1", &[])
-            .await
-            .map_err(|e| format!("agora pg seq read: {e}"))?;
-        let seq = match row {
-            Some(r) => {
-                let current: i64 = r.get::<_, PgInt>(0).0;
-                let next = PgInt(current + 1);
-                let cur_p = PgInt(current);
-                tx.execute(
+        for conn_attempt in 0..3u32 {
+            match self.next_event_seq_cas().await {
+                Ok(seq) => return Ok(seq),
+                Err(e) if is_conn_error_str(&e) && conn_attempt < 2 => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        unreachable!("retry loop always returns")
+    }
+
+    /// CAS per ADR-001: the swap UPDATE must report `rows_affected == 1`;
+    /// on contention (a concurrent allocator won the swap) roll back and
+    /// retry with a fresh read — never hand out a duplicate seq.
+    async fn next_event_seq_cas(&self) -> Result<i64, AgoraPgError> {
+        for attempt in 0..32u32 {
+            let mut c = self.acquire().await?;
+            let tx = c
+                .transaction()
+                .await
+                .map_err(|e| format!("agora pg tx start: {e}"))?;
+            let row = tx
+                .query_opt("SELECT next_seq FROM hd_event_seq WHERE id = 1", &[])
+                .await
+                .map_err(|e| format!("agora pg seq read: {e}"))?;
+            let Some(r) = row else {
+                // First allocation ever: initialise the singleton (idempotent
+                // under concurrent initialisers).
+                let inserted = tx
+                    .execute(
+                        "INSERT INTO hd_event_seq (id, next_seq) VALUES (1, 2) ON CONFLICT DO NOTHING",
+                        &[],
+                    )
+                    .await
+                    .map_err(|e| format!("agora pg seq init: {e}"))?;
+                if inserted == 1 {
+                    tx.commit()
+                        .await
+                        .map_err(|e| format!("agora pg seq commit: {e}"))?;
+                    return Ok(1);
+                }
+                let _ = tx.rollback().await;
+                continue;
+            };
+            let current: i64 = r.get::<_, PgInt>(0).0;
+            let next = PgInt(current + 1);
+            let cur_p = PgInt(current);
+            let updated = tx
+                .execute(
                     "UPDATE hd_event_seq SET next_seq = $1 WHERE id = 1 AND next_seq = $2",
                     &[&next, &cur_p],
                 )
                 .await
                 .map_err(|e| format!("agora pg seq update: {e}"))?;
-                current
+            if updated == 1 {
+                tx.commit()
+                    .await
+                    .map_err(|e| format!("agora pg seq commit: {e}"))?;
+                return Ok(current);
             }
-            None => {
-                tx.execute(
-                    "INSERT INTO hd_event_seq (id, next_seq) VALUES (1, 2)",
-                    &[],
-                )
-                .await
-                .map_err(|e| format!("agora pg seq init: {e}"))?;
-                1
+            // CAS lost to a concurrent allocator — rollback and retry fresh.
+            let _ = tx.rollback().await;
+            if attempt == 31 {
+                return Err("agora pg seq contention: 32 CAS retries exhausted".into());
             }
-        };
-        tx.commit()
-            .await
-            .map_err(|e| format!("agora pg seq commit: {e}"))?;
-        Ok(seq)
+        }
+        Err("agora pg seq: unreachable contention state".into())
     }
 }
 
-/// All 8 logical namespaces (Masterplan v2 §3.2) in strict portable SQL.
+/// Versioned idempotent schema migrations (`v001`..`v009`) in strict portable SQL.
 pub const MIGRATIONS: &[(i64, &str, &str)] = &[
     (
         1,
@@ -959,6 +1087,107 @@ CREATE TABLE IF NOT EXISTS hd_skill_runs (
     dedup_merged INTEGER NOT NULL,
     active_total INTEGER NOT NULL,
     errors_json TEXT NOT NULL
+);
+"#,
+    ),
+    (
+        9,
+        "orchestrator_workflow_domain",
+        r#"
+CREATE TABLE IF NOT EXISTS hd_orch_agents (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    role TEXT NOT NULL,
+    model TEXT NOT NULL,
+    runner TEXT NOT NULL,
+    status TEXT NOT NULL,
+    data_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS hd_orch_runners (
+    id TEXT PRIMARY KEY,
+    label TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    data_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS hd_orch_teams (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    source TEXT NOT NULL,
+    status TEXT NOT NULL,
+    data_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS hd_orch_tasks (
+    id TEXT PRIMARY KEY,
+    team_id TEXT NOT NULL,
+    status TEXT NOT NULL,
+    priority TEXT NOT NULL,
+    assigned_agent TEXT,
+    reviewer_agent TEXT,
+    lease_until INTEGER,
+    heartbeat_at TEXT,
+    attempt INTEGER NOT NULL DEFAULT 0,
+    max_attempts INTEGER NOT NULL DEFAULT 3,
+    idempotency_key TEXT UNIQUE,
+    depends_on_json TEXT NOT NULL DEFAULT '[]',
+    plan_id TEXT,
+    data_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_hd_orch_tasks_team ON hd_orch_tasks (team_id, status);
+CREATE TABLE IF NOT EXISTS hd_orch_proposals (
+    id TEXT PRIMARY KEY,
+    repo_id TEXT,
+    repo_path TEXT NOT NULL,
+    status TEXT NOT NULL,
+    data_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS hd_proposal_revisions (
+    id TEXT PRIMARY KEY,
+    proposal_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    data_json TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS hd_repos (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    url TEXT,
+    local_path TEXT NOT NULL,
+    branch TEXT,
+    commit_sha TEXT,
+    status TEXT NOT NULL,
+    data_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS hd_plans (
+    id TEXT PRIMARY KEY,
+    repo_id TEXT,
+    team_id TEXT,
+    status TEXT NOT NULL,
+    current_version INTEGER NOT NULL DEFAULT 0,
+    data_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS hd_plan_versions (
+    id TEXT PRIMARY KEY,
+    plan_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    plan_json TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    note TEXT NOT NULL,
+    created_at TEXT NOT NULL
 );
 "#,
     ),

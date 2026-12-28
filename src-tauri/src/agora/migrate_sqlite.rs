@@ -168,7 +168,133 @@ pub async fn migrate_sqlite_dir_to_agora(
         }
     }
 
-    // 3. Report presence of legacy telemetry.sqlite3 (inventory-only; no silent drop)
+    // 3. orchestrator.sqlite3 -> hd_orch_* (agent roster, custom runners,
+    //    teams, pipeline tasks, proposals). The legacy schema stored every
+    //    entity as an id/data_json pair; typed columns are re-derived from the
+    //    JSON payload (serde defaults cover fields added after the legacy
+    //    write). Idempotent (ON CONFLICT DO NOTHING) + row-count verified
+    //    (Masterplan §8.1). This is the controlled cutover path — there is no
+    //    ongoing dual-write.
+    let orch_path = config_dir.join("orchestrator.sqlite3");
+    if orch_path.is_file() {
+        let conn = open_ro(&orch_path)?;
+        for (src, dst) in [
+            ("orch_agents", "hd_orch_agents"),
+            ("orch_runners", "hd_orch_runners"),
+            ("orch_teams", "hd_orch_teams"),
+            ("orch_tasks", "hd_orch_tasks"),
+            ("orch_proposals", "hd_orch_proposals"),
+        ] {
+            if !table_exists(&conn, src) {
+                continue;
+            }
+            let src_rows = count_sqlite(&conn, src);
+            let mut migrated = 0i64;
+            let mut stmt = conn
+                .prepare(&format!("SELECT id, data_json FROM {src}"))
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                .map_err(|e| e.to_string())?;
+            for item in rows.flatten() {
+                let (id, data_json) = item;
+                match src {
+                    "orch_agents" => {
+                        let a: crate::orchestrator::AgentConfig = serde_json::from_str(&data_json)
+                            .map_err(|e| format!("agent {id}: {e}"))?;
+                        pg.execute(
+                            "INSERT INTO hd_orch_agents (id, name, role, model, runner, status, data_json, created_at, updated_at)
+                             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING",
+                            &[&a.id, &a.name, &a.role, &a.model, &a.runner, &a.status, &data_json, &a.created_at, &a.updated_at],
+                        )
+                        .await?;
+                    }
+                    "orch_runners" => {
+                        let r: crate::orchestrator::CustomRunner =
+                            serde_json::from_str(&data_json).map_err(|e| format!("runner {id}: {e}"))?;
+                        pg.execute(
+                            "INSERT INTO hd_orch_runners (id, label, kind, data_json, created_at, updated_at)
+                             VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING",
+                            &[&r.id, &r.label, &r.kind, &data_json, &r.created_at, &r.updated_at],
+                        )
+                        .await?;
+                    }
+                    "orch_teams" => {
+                        let t: crate::orchestrator::Team =
+                            serde_json::from_str(&data_json).map_err(|e| format!("team {id}: {e}"))?;
+                        pg.execute(
+                            "INSERT INTO hd_orch_teams (id, name, source, status, data_json, created_at, updated_at)
+                             VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING",
+                            &[&t.id, &t.name, &t.source, &t.status, &data_json, &t.created_at, &t.updated_at],
+                        )
+                        .await?;
+                    }
+                    "orch_tasks" => {
+                        let tk: crate::orchestrator::PipelineTask =
+                            serde_json::from_str(&data_json).map_err(|e| format!("task {id}: {e}"))?;
+                        let depends =
+                            serde_json::to_string(&tk.depends_on).unwrap_or_else(|_| "[]".into());
+                        let lease = tk.lease_until.map(PgInt);
+                        let attempt = PgInt(tk.attempt as i64);
+                        let max_attempts = PgInt(tk.max_attempts as i64);
+                        let assigned = tk.assigned_agent.as_deref();
+                        let reviewer = tk.reviewer_agent.as_deref();
+                        let heartbeat = tk.heartbeat_at.as_deref();
+                        let idem = tk.idempotency_key.as_deref();
+                        let plan = tk.plan_id.as_deref();
+                        pg.execute(
+                            "INSERT INTO hd_orch_tasks (id, team_id, status, priority, assigned_agent, reviewer_agent, lease_until, heartbeat_at, attempt, max_attempts, idempotency_key, depends_on_json, plan_id, data_json, created_at, updated_at)
+                             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) ON CONFLICT DO NOTHING",
+                            &[
+                                &tk.id,
+                                &tk.team_id,
+                                &tk.status,
+                                &tk.priority,
+                                &assigned,
+                                &reviewer,
+                                &lease,
+                                &heartbeat,
+                                &attempt,
+                                &max_attempts,
+                                &idem,
+                                &depends,
+                                &plan,
+                                &data_json,
+                                &tk.created_at,
+                                &tk.updated_at,
+                            ],
+                        )
+                        .await?;
+                    }
+                    "orch_proposals" => {
+                        let p: crate::orchestrator::RepoProposal =
+                            serde_json::from_str(&data_json).map_err(|e| format!("proposal {id}: {e}"))?;
+                        let repo_id = p.repo_id.as_deref();
+                        pg.execute(
+                            "INSERT INTO hd_orch_proposals (id, repo_id, repo_path, status, data_json, created_at, updated_at)
+                             VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING",
+                            &[&p.id, &repo_id, &p.repo_path, &p.status, &data_json, &p.created_at, &p.updated_at],
+                        )
+                        .await?;
+                    }
+                    _ => {}
+                }
+                migrated += 1;
+            }
+            let dest_rows = count_pg(pg, dst).await;
+            tables.push(TableMigrationResult {
+                source_file: "orchestrator.sqlite3".into(),
+                table: dst.into(),
+                source_rows: src_rows,
+                migrated_rows: migrated,
+                destination_rows: dest_rows,
+                ok: dest_rows >= src_rows,
+                note: None,
+            });
+        }
+    }
+
+    // 4. Report presence of legacy telemetry.sqlite3 (inventory-only; no silent drop)
     let tel_path = config_dir.join("telemetry.sqlite3");
     if tel_path.is_file() {
         let conn = open_ro(&tel_path)?;

@@ -58,21 +58,42 @@ pub async fn append_event(
     payload: Value,
 ) -> Result<DurableEvent, String> {
     let seq = pg.next_event_seq().await?;
+    let c = pg.acquire().await?;
+    let ev = insert_event_row(&c, seq, stream, event_type, actor_id, project_id, payload).await?;
+    drop(c);
+    broadcast_event(&ev);
+    Ok(ev)
+}
+
+/// Insert an event row with a pre-allocated sequence number on a pooled
+/// client (autocommit). Mirrors `append_event` for callers that allocate the
+/// sequence separately.
+pub async fn insert_event_row(
+    client: &tokio_postgres::Client,
+    seq: i64,
+    stream: &str,
+    event_type: &str,
+    actor_id: &str,
+    project_id: Option<&str>,
+    payload: Value,
+) -> Result<DurableEvent, String> {
     let event_id = format!("evt_{}", uuid::Uuid::new_v4().simple());
     let payload_json = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
     let now = Utc::now().to_rfc3339();
     let proj = project_id.map(String::from);
     let tx_ref = format!("tx_{}", uuid::Uuid::new_v4().simple());
-
     let seq_p = PgInt(seq);
-    pg.execute(
-        "INSERT INTO hd_events (seq, event_id, stream, event_type, actor_id, project_id, payload_version, payload_json, tx_ref, created_at)
-         VALUES ($1,$2,$3,$4,$5,$6,1,$7,$8,$9)",
-        &[&seq_p, &event_id, &stream, &event_type, &actor_id, &proj, &payload_json, &tx_ref, &now],
-    )
-    .await?;
 
-    let ev = DurableEvent {
+    client
+        .execute(
+            "INSERT INTO hd_events (seq, event_id, stream, event_type, actor_id, project_id, payload_version, payload_json, tx_ref, created_at)
+             VALUES ($1,$2,$3,$4,$5,$6,1,$7,$8,$9)",
+            &[&seq_p, &event_id, &stream, &event_type, &actor_id, &proj, &payload_json, &tx_ref, &now],
+        )
+        .await
+        .map_err(|e| format!("agora pg event insert: {e}"))?;
+
+    Ok(DurableEvent {
         seq,
         event_id,
         stream: stream.into(),
@@ -83,13 +104,60 @@ pub async fn append_event(
         payload,
         tx_ref: Some(tx_ref),
         created_at: now,
-    };
-    LAST_SEEN_SEQ.fetch_max(seq, Ordering::Relaxed);
+    })
+}
+
+/// Transactional variant: inserts the event row inside a caller-owned
+/// transaction so the business state change and its event commit atomically
+/// (Masterplan v2 §0.1: Geschäftsänderung und Outbox in derselben Transaktion).
+/// Broadcast only after the caller commits.
+pub async fn insert_event_row_tx(
+    tx: &tokio_postgres::Transaction<'_>,
+    seq: i64,
+    stream: &str,
+    event_type: &str,
+    actor_id: &str,
+    project_id: Option<&str>,
+    payload: Value,
+) -> Result<DurableEvent, String> {
+    let event_id = format!("evt_{}", uuid::Uuid::new_v4().simple());
+    let payload_json = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
+    let now = Utc::now().to_rfc3339();
+    let proj = project_id.map(String::from);
+    let tx_ref = format!("tx_{}", uuid::Uuid::new_v4().simple());
+    let seq_p = PgInt(seq);
+
+    tx.execute(
+        "INSERT INTO hd_events (seq, event_id, stream, event_type, actor_id, project_id, payload_version, payload_json, tx_ref, created_at)
+         VALUES ($1,$2,$3,$4,$5,$6,1,$7,$8,$9)",
+        &[&seq_p, &event_id, &stream, &event_type, &actor_id, &proj, &payload_json, &tx_ref, &now],
+    )
+    .await
+    .map_err(|e| format!("agora pg event insert (tx): {e}"))?;
+
+    Ok(DurableEvent {
+        seq,
+        event_id,
+        stream: stream.into(),
+        event_type: event_type.into(),
+        actor_id: actor_id.into(),
+        project_id: proj,
+        payload_version: 1,
+        payload,
+        tx_ref: Some(tx_ref),
+        created_at: now,
+    })
+}
+
+/// Publish an already-committed event to in-process SSE subscribers.
+pub fn broadcast_event(ev: &DurableEvent) {
+    LAST_SEEN_SEQ.fetch_max(ev.seq, Ordering::Relaxed);
     let _ = sender().send(ev.clone());
-    Ok(ev)
 }
 
 /// Best-effort synchronous event publish when Agora is connected.
+/// Only spawns when a runtime context exists — unit tests call this outside
+/// the server runtime, and the event is best-effort by contract.
 pub fn emit_durable_best_effort(
     stream: &str,
     event_type: &str,
@@ -100,12 +168,15 @@ pub fn emit_durable_best_effort(
     let Some(hub) = AgoraHub::try_global() else {
         return;
     };
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
     let pg = hub.pg.clone();
     let stream = stream.to_string();
     let event_type = event_type.to_string();
     let actor_id = actor_id.to_string();
     let project_id = project_id.map(String::from);
-    tokio::spawn(async move {
+    handle.spawn(async move {
         let _ = append_event(&pg, &stream, &event_type, &actor_id, project_id.as_deref(), payload).await;
     });
 }

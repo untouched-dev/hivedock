@@ -17,7 +17,7 @@
 use crate::sandbox::{self, SandboxTier};
 use crate::web_runtime::{AppHandle, Emitter};
 use chrono::Utc;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -66,6 +66,23 @@ pub struct TskTask {
     /// with `#[serde(default)]` so rows written before this field still load.
     #[serde(default)]
     pub model: Option<String>,
+    /// Execution lease (unix seconds); a stale lease allows reclaim by another
+    /// worker (Masterplan §5.3 / ADR-001 CAS — no `FOR UPDATE SKIP LOCKED`).
+    #[serde(default)]
+    pub lease_until: Option<i64>,
+    #[serde(default)]
+    pub lease_owner: Option<String>,
+    #[serde(default)]
+    pub heartbeat_at: Option<String>,
+    /// Execution attempt counter; incremented by each CAS claim.
+    #[serde(default)]
+    pub attempt: i32,
+    #[serde(default = "default_max_attempts")]
+    pub max_attempts: i32,
+    /// Idempotency key — the task id itself guarantees exactly-once claim
+    /// semantics (CAS on (id, attempt, status/lease)).
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
     pub exit_code: Option<i32>,
     pub git_diff_stat: String,
     pub commit_sha: Option<String>,
@@ -128,6 +145,10 @@ fn notify_channel() -> &'static tokio::sync::Notify {
     N.get_or_init(tokio::sync::Notify::new)
 }
 
+fn default_max_attempts() -> i32 {
+    3
+}
+
 fn open_tsk_db(path: &Path) -> Result<Connection, String> {
     let conn = sandbox::open_sandbox_db(path)?;
     conn.execute_batch(
@@ -153,6 +174,27 @@ fn open_tsk_db(path: &Path) -> Result<Connection, String> {
          INSERT OR IGNORE INTO tsk_worker_cfg (id, max_workers, paused) VALUES (1, 2, 0);",
     )
     .map_err(|e| e.to_string())?;
+    // Additive schema evolution for lease/claim semantics (idempotent on
+    // databases created before these columns existed).
+    for (col, ddl) in [
+        ("lease_until", "ALTER TABLE tsk_tasks ADD COLUMN lease_until INTEGER"),
+        ("lease_owner", "ALTER TABLE tsk_tasks ADD COLUMN lease_owner TEXT"),
+        ("heartbeat_at", "ALTER TABLE tsk_tasks ADD COLUMN heartbeat_at TEXT"),
+        ("attempt", "ALTER TABLE tsk_tasks ADD COLUMN attempt INTEGER NOT NULL DEFAULT 0"),
+        ("max_attempts", "ALTER TABLE tsk_tasks ADD COLUMN max_attempts INTEGER NOT NULL DEFAULT 3"),
+        ("idempotency_key", "ALTER TABLE tsk_tasks ADD COLUMN idempotency_key TEXT"),
+    ] {
+        let exists: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('tsk_tasks') WHERE name = ?1",
+                params![col],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if exists == 0 {
+            conn.execute(ddl, []).map_err(|e| e.to_string())?;
+        }
+    }
     seed_default_templates(&conn)?;
     Ok(conn)
 }
@@ -405,6 +447,12 @@ pub fn enqueue_task_in(db_path: &Path, input: EnqueueTskInput) -> Result<TskTask
             .map(str::trim)
             .filter(|m| !m.is_empty())
             .map(String::from),
+        lease_until: None,
+        lease_owner: None,
+        heartbeat_at: None,
+        attempt: 0,
+        max_attempts: default_max_attempts(),
+        idempotency_key: Some(id.clone()),
         exit_code: None,
         git_diff_stat: String::new(),
         commit_sha: None,
@@ -430,17 +478,25 @@ fn save_task(conn: &Connection, task: &TskTask) -> Result<(), String> {
     let raw = serde_json::to_string(task).map_err(|e| e.to_string())?;
     let now = Utc::now().to_rfc3339();
     conn.execute(
-        "INSERT INTO tsk_tasks (id, status, priority_rank, data_json, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+        "INSERT INTO tsk_tasks (id, status, priority_rank, lease_until, lease_owner, attempt, max_attempts, data_json, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
          ON CONFLICT(id) DO UPDATE SET
            status = excluded.status,
            priority_rank = excluded.priority_rank,
+           lease_until = excluded.lease_until,
+           lease_owner = excluded.lease_owner,
+           attempt = excluded.attempt,
+           max_attempts = excluded.max_attempts,
            data_json = excluded.data_json,
            updated_at = excluded.updated_at",
         params![
             task.id,
             task.status,
             priority_rank(&task.priority),
+            task.lease_until,
+            task.lease_owner,
+            task.attempt,
+            task.max_attempts,
             raw,
             task.created_at,
             now
@@ -483,6 +539,11 @@ pub fn cancel_task_in(db_path: &Path, id: &str) -> Result<TskTask, String> {
     let mut task = get_task_conn(&conn, id)?;
     task.status = "cancelled".into();
     task.finished_at = Some(Utc::now().to_rfc3339());
+    // Release the execution lease so a cancelled running task is never
+    // reclaimed by the CAS claim path.
+    task.lease_until = None;
+    task.lease_owner = None;
+    task.heartbeat_at = None;
     save_task(&conn, &task)?;
     Ok(task)
 }
@@ -501,6 +562,11 @@ pub fn retry_task(app: AppHandle, id: &str) -> Result<TskTask, String> {
     task.status = "queued".into();
     task.exit_code = None;
     task.finished_at = None;
+    // Manual retry re-enters the queue lease-free; the attempt counter is
+    // kept (history) so the auto-retry budget check stays honest.
+    task.lease_until = None;
+    task.lease_owner = None;
+    task.heartbeat_at = None;
     save_task(&conn, &task)?;
     let _ = app.emit(UPDATED_EVENT, ());
     notify_channel().notify_waiters();
@@ -659,6 +725,24 @@ pub async fn run_claimed_task_in(
     wt_root: &Path,
     mut task: TskTask,
 ) -> Result<TskTask, String> {
+    // Lease heartbeat (Masterplan §5.3): refresh the lease every 60s while the
+    // task runs so a long execution is never reclaimed by another worker; the
+    // loop stops as soon as execution finishes.
+    let hb_done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let hb_flag = hb_done.clone();
+    let hb_db = db_path.to_path_buf();
+    let hb_id = task.id.clone();
+    let hb_owner = task.lease_owner.clone().unwrap_or_default();
+    let heartbeat = tokio::spawn(async move {
+        while !hb_flag.load(Ordering::Relaxed) {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            if hb_flag.load(Ordering::Relaxed) {
+                break;
+            }
+            let _ = renew_tsk_lease(&hb_db, &hb_id, &hb_owner, 1800);
+        }
+    });
+
     let repo = PathBuf::from(&task.repo_path);
     let exec_dir = prepare_worktree(&repo, wt_root, &task.id, &task.branch_name);
     if exec_dir != repo {
@@ -780,12 +864,71 @@ pub async fn run_claimed_task_in(
         }
     }
 
-    task.finished_at = Some(Utc::now().to_rfc3339());
+    hb_done.store(true, Ordering::Relaxed);
+    heartbeat.abort();
+
+    // Lease release + bounded auto-retry (Masterplan §5.3): a failed attempt
+    // with budget left returns to the queue for another CAS claim; only the
+    // final failure dead-letters. Success clears the lease.
+    let actor = task.lease_owner.clone().unwrap_or_else(|| "worker".into());
+    let event = if task.status == "succeeded" {
+        "tsk.succeeded"
+    } else if task.attempt < task.max_attempts {
+        task.status = "queued".into();
+        task.finished_at = None;
+        "tsk.requeued"
+    } else {
+        "tsk.failed"
+    };
+    task.lease_until = None;
+    task.lease_owner = None;
+    task.heartbeat_at = None;
+    if task.status != "queued" && task.finished_at.is_none() {
+        task.finished_at = Some(Utc::now().to_rfc3339());
+    }
     let conn = open_tsk_db(db_path)?;
     save_task(&conn, &task)?;
+    crate::events::emit_durable_best_effort(
+        "execution",
+        event,
+        &actor,
+        None,
+        serde_json::json!({
+            "task_id": task.id,
+            "attempt": task.attempt,
+            "status": task.status,
+        }),
+    );
     Ok(task)
 }
 
+/// Refresh a running task's lease (heartbeat). Owner-guarded: only the current
+/// owner while still running can extend it, so a reclaimed task's old worker
+/// can never resurrect its lease.
+fn renew_tsk_lease(
+    db_path: &Path,
+    task_id: &str,
+    owner: &str,
+    lease_secs: i64,
+) -> Result<(), String> {
+    let conn = open_tsk_db(db_path)?;
+    let now_ts = Utc::now().timestamp();
+    let now_rfc = Utc::now().to_rfc3339();
+    conn.execute(
+        "UPDATE tsk_tasks SET lease_until = ?1, heartbeat_at = ?2, updated_at = ?2
+         WHERE id = ?3 AND status = 'running' AND lease_owner = ?4",
+        params![now_ts + lease_secs, now_rfc, task_id, owner],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// CAS queue claim (Masterplan §5.3 / ADR-001 pattern): candidates are queued
+/// tasks plus running tasks whose lease expired (crashed-worker recovery).
+/// The conditional UPDATE with `rows_affected == 1` guarantees exactly one
+/// winner per attempt — no `FOR UPDATE SKIP LOCKED` (Agora strips it), no
+/// double execution. The task id doubles as the idempotency key (unique PK +
+/// attempt guard).
 fn claim_next_queued(db_path: &Path) -> Result<Option<TskTask>, String> {
     let conn = open_tsk_db(db_path)?;
     let (max_w, paused): (i64, i64) = conn
@@ -796,22 +939,79 @@ fn claim_next_queued(db_path: &Path) -> Result<Option<TskTask>, String> {
     if paused != 0 || ACTIVE_WORKERS.load(Ordering::Relaxed) >= max_w.clamp(1, 8) as usize {
         return Ok(None);
     }
-    let row: Option<String> = conn
-        .query_row(
-            "SELECT data_json FROM tsk_tasks WHERE status = 'queued' ORDER BY priority_rank ASC, created_at ASC LIMIT 1",
-            [],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(|e| e.to_string())?;
-    let Some(raw) = row else {
-        return Ok(None);
+    let now_ts = Utc::now().timestamp();
+    let now_rfc = Utc::now().to_rfc3339();
+    let lease_secs: i64 = 1800;
+    let worker_id = format!(
+        "worker-{}-{}",
+        std::process::id(),
+        &uuid::Uuid::new_v4().simple().to_string()[..6]
+    );
+    // The typed `attempt` COLUMN is the CAS source of truth (data_json can
+    // lag behind raw column updates); the JSON payload is overwritten by
+    // save_task on every state transition.
+    let candidates: Vec<(String, String, i32)> = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, data_json, attempt FROM tsk_tasks
+                 WHERE status = 'queued'
+                    OR (status = 'running' AND lease_until IS NOT NULL AND lease_until < ?1)
+                 ORDER BY priority_rank ASC, created_at ASC LIMIT 5",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![now_ts], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i32>(2)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        rows.filter_map(Result::ok).collect()
     };
-    let mut task: TskTask = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-    task.status = "running".into();
-    task.started_at = Some(Utc::now().to_rfc3339());
-    save_task(&conn, &task)?;
-    Ok(Some(task))
+    for (id, raw, col_attempt) in &candidates {
+        let Ok(task) = serde_json::from_str::<TskTask>(raw) else {
+            continue;
+        };
+        let old_attempt = *col_attempt;
+        let new_attempt = old_attempt + 1;
+        let lease_until = now_ts + lease_secs;
+        let updated = conn
+            .execute(
+                "UPDATE tsk_tasks
+                 SET status = 'running', lease_owner = ?1, lease_until = ?2, attempt = ?3, updated_at = ?4
+                 WHERE id = ?5 AND attempt = ?6
+                   AND (status = 'queued'
+                        OR (status = 'running' AND lease_until IS NOT NULL AND lease_until < ?7))",
+                params![worker_id, lease_until, new_attempt, now_rfc, id, old_attempt, now_ts],
+            )
+            .map_err(|e| e.to_string())?;
+        if updated == 1 {
+            let mut claimed = task;
+            claimed.status = "running".into();
+            claimed.lease_owner = Some(worker_id.clone());
+            claimed.lease_until = Some(lease_until);
+            claimed.heartbeat_at = Some(now_rfc.clone());
+            claimed.attempt = new_attempt;
+            claimed.started_at = Some(now_rfc);
+            save_task(&conn, &claimed)?;
+            crate::events::emit_durable_best_effort(
+                "execution",
+                "tsk.claimed",
+                &worker_id,
+                None,
+                serde_json::json!({
+                    "task_id": claimed.id,
+                    "attempt": new_attempt,
+                    "lease_until": lease_until,
+                }),
+            );
+            return Ok(Some(claimed));
+        }
+        // CAS lost to a concurrent claimant — try the next candidate.
+    }
+    Ok(None)
 }
 
 pub fn ensure_worker_loop(app: AppHandle) {
@@ -939,5 +1139,126 @@ mod tests {
         assert!(done.commit_sha.is_some(), "expected auto-commit on isolated branch");
         assert!(!repo.join("feature.rs").exists(), "host repo working tree must remain untouched!");
         assert!(done.receipt_id.is_some());
+    }
+
+    #[test]
+    fn cas_claim_takes_lease_and_recovers_expired_lease() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("tsk.sqlite3");
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+
+        let queued = enqueue_task_in(
+            &db,
+            EnqueueTskInput {
+                title: "CAS claim".into(),
+                task_type: "feat".into(),
+                template_id: None,
+                prompt: "echo ok".into(),
+                agent_kind: "shell".into(),
+                repo_path: repo.to_string_lossy().to_string(),
+                tier: "worktree".into(),
+                policy_id: "pol-standard".into(),
+                verify_cmd: None,
+                auto_commit: false,
+                branch_name: None,
+                priority: "medium".into(),
+                model: None,
+            },
+        )
+        .unwrap();
+        // The task id doubles as the idempotency key.
+        assert_eq!(queued.idempotency_key.as_deref(), Some(queued.id.as_str()));
+
+        // First claim wins the CAS and takes a fresh lease.
+        let claimed = claim_next_queued(&db).unwrap().unwrap();
+        assert_eq!(claimed.id, queued.id);
+        assert_eq!(claimed.attempt, 1);
+        assert!(claimed.lease_until.unwrap() > 0);
+        assert!(claimed.lease_owner.is_some());
+
+        // Queue empty: no double claim while the lease is fresh.
+        assert!(claim_next_queued(&db).unwrap().is_none());
+
+        // Simulate a crashed worker: expire the lease → reclaim bumps attempt.
+        {
+            let conn = rusqlite::Connection::open(&db).unwrap();
+            conn.execute(
+                "UPDATE tsk_tasks SET lease_until = 1 WHERE id = ?1",
+                params![queued.id],
+            )
+            .unwrap();
+        }
+        let reclaimed = claim_next_queued(&db).unwrap().unwrap();
+        assert_eq!(reclaimed.id, queued.id);
+        assert_eq!(reclaimed.attempt, 2);
+    }
+
+    #[tokio::test]
+    async fn failed_task_requeues_until_attempt_budget_exhausted() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("tsk.sqlite3");
+        let wt_root = dir.path().join("worktrees");
+        std::fs::create_dir_all(&wt_root).unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        Command::new("git").arg("init").current_dir(&repo).output().unwrap();
+        std::fs::write(repo.join("README.md"), "# Demo\n").unwrap();
+        Command::new("git").args(["add", "-A"]).current_dir(&repo).output().unwrap();
+        Command::new("git")
+            .args([
+                "-c", "user.name=Test",
+                "-c", "user.email=test@example.com",
+                "commit", "-m", "init",
+            ])
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+
+        let queued = enqueue_task_in(
+            &db,
+            EnqueueTskInput {
+                title: "Failing verify".into(),
+                task_type: "fix".into(),
+                template_id: None,
+                prompt: "echo hi".into(),
+                agent_kind: "shell".into(),
+                repo_path: repo.to_string_lossy().to_string(),
+                tier: "worktree".into(),
+                policy_id: "pol-standard".into(),
+                verify_cmd: Some("exit 7".into()),
+                auto_commit: false,
+                branch_name: None,
+                priority: "medium".into(),
+                model: None,
+            },
+        )
+        .unwrap();
+
+        // Attempt 1 fails verification but budget remains → requeued.
+        let claimed = claim_next_queued(&db).unwrap().unwrap();
+        let done = run_claimed_task_in(&db, &wt_root, claimed).await.unwrap();
+        assert_eq!(
+            done.status, "queued",
+            "failed attempt must requeue while budget remains: {}",
+            done.output_tail
+        );
+        assert_eq!(done.attempt, 1);
+        assert!(done.lease_until.is_none(), "lease must be released on requeue");
+
+        // Burn the remaining budget: attempt set to max-1 → next failure dead-letters.
+        {
+            let conn = rusqlite::Connection::open(&db).unwrap();
+            conn.execute(
+                "UPDATE tsk_tasks SET attempt = max_attempts - 1 WHERE id = ?1",
+                params![queued.id],
+            )
+            .unwrap();
+        }
+        let claimed2 = claim_next_queued(&db).unwrap().unwrap();
+        assert_eq!(claimed2.attempt, 3);
+        let done2 = run_claimed_task_in(&db, &wt_root, claimed2).await.unwrap();
+        assert_eq!(done2.status, "failed", "final failure must dead-letter");
+        assert!(done2.lease_until.is_none());
     }
 }
