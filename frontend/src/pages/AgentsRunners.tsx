@@ -3,10 +3,12 @@ import { useTranslation } from 'react-i18next'
 import {
   AlertTriangle,
   Bell,
+  Bot,
   Check,
   CheckCircle2,
   Copy,
   Cpu,
+  GitBranch,
   HardDrive,
   HeartPulse,
   KeyRound,
@@ -18,6 +20,7 @@ import {
   RotateCw,
   ShieldAlert,
   Trash2,
+  Users,
   Workflow,
   X,
 } from 'lucide-react'
@@ -117,12 +120,107 @@ interface AuditRecord {
   created_at: string
 }
 
-type Tab = 'overview' | 'keys' | 'jobs' | 'automation'
+interface OrchAgent {
+  id: string
+  name: string
+  role: string
+  model: string
+  runner: string
+  skills: string[]
+  system_prompt: string
+  memory_enabled: boolean
+  permissions: string[]
+  status: string
+}
+
+interface OrchRunner {
+  id: string
+  label: string
+  kind: string
+  binary: string
+  base_args: string[]
+  resume_flag?: string | null
+  endpoint?: string | null
+  mcp_config_hint: string
+}
+
+interface OrchStatus {
+  agents: OrchAgent[]
+  custom_runners: OrchRunner[]
+  agent_count: number
+  custom_runner_count: number
+}
+
+interface OrchTeam {
+  id: string
+  name: string
+  source: string
+  repo_path?: string | null
+  plan?: string | null
+  agent_ids: string[]
+  tier: string
+  policy_id: string
+  push_branch: boolean
+  status: string
+}
+
+interface PipelineTask {
+  id: string
+  team_id: string
+  title: string
+  description: string
+  acceptance: string
+  task_type: string
+  priority: string
+  status: string
+  assigned_agent?: string | null
+  reviewer_agent?: string | null
+  tsk_task_id?: string | null
+  review_tsk_task_id?: string | null
+  review_note?: string | null
+  commit_sha?: string | null
+  created_at: string
+  updated_at: string
+}
+
+interface AgentLoad {
+  id: string
+  name: string
+  role: string
+  runner: string
+  model: string
+  status: string
+  active_tasks: number
+}
+
+interface PipelineSnapshot {
+  teams: OrchTeam[]
+  team_count: number
+  tasks: PipelineTask[]
+  task_count: number
+  task_counts: Record<string, number>
+  agent_load: AgentLoad[]
+  worker?: { queued_tasks: number; running_tasks: number; max_workers: number; paused: boolean } | null
+}
+
+type Tab = 'overview' | 'keys' | 'jobs' | 'automation' | 'team'
 
 const JSON_HEADERS = {
   'Content-Type': 'application/json',
   'X-Requested-With': 'HiveDock',
 }
+
+const BUILTIN_RUNNERS = [
+  'claude',
+  'codex',
+  'gemini',
+  'opencode',
+  'antigravity',
+  'copilot',
+  'pi',
+  'omp',
+  'mastracode',
+]
 
 export function AgentsRunners({ active = true }: { active?: boolean }) {
   const { t } = useTranslation()
@@ -159,6 +257,27 @@ export function AgentsRunners({ active = true }: { active?: boolean }) {
   const [notifications, setNotifications] = useState<NotificationRecord[]>([])
   const [auditLogs, setAuditLogs] = useState<AuditRecord[]>([])
   const [autoBusy, setAutoBusy] = useState(false)
+
+  // Team & pipeline state
+  const [orch, setOrch] = useState<OrchStatus | null>(null)
+  const [pipeline, setPipeline] = useState<PipelineSnapshot | null>(null)
+  const [teamBusy, setTeamBusy] = useState(false)
+  const [buildName, setBuildName] = useState('')
+  const [buildRepo, setBuildRepo] = useState('')
+  const [buildPlan, setBuildPlan] = useState('')
+  const [buildWorkers, setBuildWorkers] = useState(2)
+  const [buildRunner, setBuildRunner] = useState('claude')
+  const [buildModel, setBuildModel] = useState('auto')
+  const [taskTeamId, setTaskTeamId] = useState('')
+  const [taskTitle, setTaskTitle] = useState('')
+  const [taskDesc, setTaskDesc] = useState('')
+  const [taskAccept, setTaskAccept] = useState('')
+  const [assignChoice, setAssignChoice] = useState<Record<string, string>>({})
+  const [reviewNotes, setReviewNotes] = useState<Record<string, string>>({})
+  const [runnerLabel, setRunnerLabel] = useState('')
+  const [runnerKind, setRunnerKind] = useState<'cli' | 'remote'>('cli')
+  const [runnerBinary, setRunnerBinary] = useState('')
+  const [runnerEndpoint, setRunnerEndpoint] = useState('')
 
   const flash = useCallback((kind: 'ok' | 'err' | 'info', text: string) => {
     setNotice({ kind, text })
@@ -251,13 +370,31 @@ export function AgentsRunners({ active = true }: { active?: boolean }) {
     }
   }, [flash])
 
+  const loadTeam = useCallback(async () => {
+    setTeamBusy(true)
+    try {
+      const [os, ps] = await Promise.all([
+        invoke<OrchStatus>('orchestrator_status'),
+        invoke<PipelineSnapshot>('pipeline_status'),
+      ])
+      setOrch(os)
+      setPipeline(ps)
+      setTaskTeamId((cur) => cur || ps.teams[0]?.id || '')
+    } catch (e) {
+      flash('err', e instanceof Error ? e.message : String(e))
+    } finally {
+      setTeamBusy(false)
+    }
+  }, [flash])
+
   useEffect(() => {
     if (!active) return
     if (tab === 'overview') void refreshOverview()
     if (tab === 'keys') void loadKeys()
     if (tab === 'jobs') void loadJobs()
     if (tab === 'automation') void loadAutomation()
-  }, [active, tab, refreshOverview, loadKeys, loadJobs, loadAutomation])
+    if (tab === 'team') void loadTeam()
+  }, [active, tab, refreshOverview, loadKeys, loadJobs, loadAutomation, loadTeam])
 
   useEffect(() => {
     let unlisten: (() => void) | undefined
@@ -396,8 +533,144 @@ export function AgentsRunners({ active = true }: { active?: boolean }) {
     }
   }
 
+  // ── Team & pipeline actions ──────────────────────────────────────────────
+
+  async function runTeamAction(fn: () => Promise<unknown>, okMsg: string) {
+    setTeamBusy(true)
+    try {
+      await fn()
+      await loadTeam()
+      flash('ok', okMsg)
+    } catch (e) {
+      flash('err', e instanceof Error ? e.message : String(e))
+    } finally {
+      setTeamBusy(false)
+    }
+  }
+
+  async function buildTeam() {
+    if (!buildRepo.trim() && !buildPlan.trim()) {
+      flash('err', t('hubPages.agentsRunners.buildRequired'))
+      return
+    }
+    await runTeamAction(
+      () =>
+        invoke('team_build', {
+          input: {
+            name: buildName.trim() || undefined,
+            repo_path: buildRepo.trim() || undefined,
+            plan: buildPlan.trim() || undefined,
+            workers: buildWorkers,
+            runner: buildRunner,
+            model: buildModel.trim() || 'auto',
+          },
+        }),
+      t('hubPages.agentsRunners.teamBuilt'),
+    )
+  }
+
+  async function createTask() {
+    if (!taskTeamId || !taskTitle.trim()) {
+      flash('err', t('hubPages.agentsRunners.taskRequired'))
+      return
+    }
+    await runTeamAction(
+      () =>
+        invoke('pipeline_task_create', {
+          input: {
+            team_id: taskTeamId,
+            title: taskTitle.trim(),
+            description: taskDesc.trim(),
+            acceptance: taskAccept.trim(),
+          },
+        }),
+      t('hubPages.agentsRunners.taskCreated'),
+    )
+    setTaskTitle('')
+    setTaskDesc('')
+    setTaskAccept('')
+  }
+
+  async function assignTask(taskId: string) {
+    const agentId = assignChoice[taskId]
+    if (!agentId) {
+      flash('err', t('hubPages.agentsRunners.assignRequired'))
+      return
+    }
+    await runTeamAction(
+      () => invoke('pipeline_task_assign', { task_id: taskId, agent_id: agentId }),
+      t('hubPages.agentsRunners.taskAssigned'),
+    )
+  }
+
+  async function syncTask(taskId: string) {
+    await runTeamAction(() => invoke('pipeline_task_sync', { task_id: taskId }), t('hubPages.agentsRunners.taskSynced'))
+  }
+
+  async function reviewTask(taskId: string, approved: boolean) {
+    await runTeamAction(
+      () =>
+        invoke('pipeline_task_review', {
+          task_id: taskId,
+          input: { approved, note: (reviewNotes[taskId] || '').trim() },
+        }),
+      approved ? t('hubPages.agentsRunners.taskApproved') : t('hubPages.agentsRunners.taskRejected'),
+    )
+  }
+
+  async function pushTask(taskId: string) {
+    await runTeamAction(() => invoke('pipeline_task_push', { task_id: taskId }), t('hubPages.agentsRunners.taskPushed'))
+  }
+
+  async function cancelTask(taskId: string) {
+    await runTeamAction(() => invoke('pipeline_task_cancel', { task_id: taskId }), t('hubPages.agentsRunners.taskCancelled'))
+  }
+
+  async function deleteTeam(teamId: string) {
+    await runTeamAction(() => invoke('team_delete', { id: teamId }), t('hubPages.agentsRunners.teamDeleted'))
+  }
+
+  async function deleteAgent(agentId: string) {
+    await runTeamAction(() => invoke('agent_delete', { id: agentId }), t('hubPages.agentsRunners.agentDeleted'))
+  }
+
+  async function deleteRunner(runnerId: string) {
+    await runTeamAction(() => invoke('runner_delete', { id: runnerId }), t('hubPages.agentsRunners.runnerDeleted'))
+  }
+
+  async function addRunner() {
+    if (!runnerLabel.trim() || (runnerKind === 'cli' && !runnerBinary.trim()) || (runnerKind === 'remote' && !runnerEndpoint.trim())) {
+      flash('err', t('hubPages.agentsRunners.runnerRequired'))
+      return
+    }
+    await runTeamAction(
+      () =>
+        invoke('runner_upsert', {
+          input: {
+            label: runnerLabel.trim(),
+            kind: runnerKind,
+            binary: runnerKind === 'cli' ? runnerBinary.trim() : '',
+            endpoint: runnerKind === 'remote' ? runnerEndpoint.trim() : undefined,
+          },
+        }),
+      t('hubPages.agentsRunners.runnerAdded'),
+    )
+    setRunnerLabel('')
+    setRunnerBinary('')
+    setRunnerEndpoint('')
+  }
+
   const inputClass =
     'rounded-md border border-[var(--app-control-stroke)] bg-[var(--app-surface)] px-2.5 py-1.5 text-xs text-[var(--app-text)] placeholder:text-[var(--app-tertiary)] focus:border-[var(--app-accent)] focus:outline-none'
+
+  const statusTone = (s: string) =>
+    s === 'pushed' || s === 'succeeded' || s === 'approved'
+      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+      : s === 'failed' || s === 'rejected'
+        ? 'bg-red-500/15 text-red-700 dark:text-red-300'
+        : s === 'cancelled' || s === 'archived'
+          ? 'bg-[var(--app-selected)] text-[var(--app-secondary)]'
+          : 'bg-[var(--app-accent-soft)] text-[var(--app-accent)]'
 
   return (
     <div className="flex h-full flex-col bg-[var(--app-canvas)]">
@@ -439,6 +712,7 @@ export function AgentsRunners({ active = true }: { active?: boolean }) {
           { id: 'keys', label: t('hubPages.agentsRunners.tabKeys'), icon: KeyRound },
           { id: 'jobs', label: t('hubPages.agentsRunners.tabJobs'), icon: ListChecks },
           { id: 'automation', label: t('hubPages.agentsRunners.tabAutomation'), icon: Workflow },
+          { id: 'team', label: t('hubPages.agentsRunners.tabTeam'), icon: Users },
         ] as const).map((item) => (
           <button
             key={item.id}
@@ -454,7 +728,7 @@ export function AgentsRunners({ active = true }: { active?: boolean }) {
             {item.label}
           </button>
         ))}
-        {(keysBusy || jobsBusy || autoBusy) && (
+        {(keysBusy || jobsBusy || autoBusy || teamBusy) && (
           <Loader2 className="ml-auto h-3.5 w-3.5 animate-spin text-[var(--app-secondary)]" />
         )}
       </div>
@@ -883,6 +1157,370 @@ export function AgentsRunners({ active = true }: { active?: boolean }) {
                   ))}
                 </div>
               )}
+            </section>
+          </div>
+        )}
+
+        {tab === 'team' && (
+          <div className="mx-auto max-w-6xl space-y-5">
+            <section className="rounded-xl border border-[var(--app-stroke)] bg-[var(--app-surface)] p-4">
+              <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold text-[var(--app-text)]">
+                <Users className="h-4 w-4 text-[var(--app-accent)]" />
+                {t('hubPages.agentsRunners.teamBuildTitle')}
+              </h2>
+              <p className="mb-3 text-xs text-[var(--app-secondary)]">{t('hubPages.agentsRunners.teamBuildHint')}</p>
+              <div className="grid gap-2 sm:grid-cols-2">
+                <input
+                  value={buildName}
+                  onChange={(e) => setBuildName(e.target.value)}
+                  placeholder={t('hubPages.agentsRunners.buildNamePlaceholder')}
+                  className={inputClass}
+                />
+                <input
+                  value={buildRepo}
+                  onChange={(e) => setBuildRepo(e.target.value)}
+                  placeholder={t('hubPages.agentsRunners.buildRepoPlaceholder')}
+                  className={`font-mono ${inputClass}`}
+                />
+                <textarea
+                  value={buildPlan}
+                  onChange={(e) => setBuildPlan(e.target.value)}
+                  rows={3}
+                  placeholder={t('hubPages.agentsRunners.buildPlanPlaceholder')}
+                  className={`sm:col-span-2 ${inputClass}`}
+                />
+                <label className="flex items-center gap-2 text-xs text-[var(--app-text)]">
+                  {t('hubPages.agentsRunners.buildWorkersLabel')}
+                  <input
+                    type="number"
+                    min={1}
+                    max={8}
+                    value={buildWorkers}
+                    onChange={(e) => setBuildWorkers(Math.min(8, Math.max(1, Number(e.target.value) || 1)))}
+                    className={`w-20 font-mono ${inputClass}`}
+                  />
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <select value={buildRunner} onChange={(e) => setBuildRunner(e.target.value)} className={inputClass}>
+                    {[...BUILTIN_RUNNERS, ...(orch?.custom_runners.map((r) => r.id) ?? [])].map((id) => (
+                      <option key={id} value={id}>{id}</option>
+                    ))}
+                  </select>
+                  <input
+                    value={buildModel}
+                    onChange={(e) => setBuildModel(e.target.value)}
+                    placeholder={t('hubPages.agentsRunners.buildModelPlaceholder')}
+                    className={`font-mono ${inputClass}`}
+                  />
+                </div>
+              </div>
+              <div className="mt-3 flex justify-end">
+                <button
+                  type="button"
+                  disabled={teamBusy}
+                  onClick={() => void buildTeam()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+                >
+                  <Users className="h-3.5 w-3.5" />
+                  {t('hubPages.agentsRunners.buildTeamBtn')}
+                </button>
+              </div>
+            </section>
+
+            <section>
+              <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold text-[var(--app-text)]">
+                <Users className="h-4 w-4 text-[var(--app-accent)]" />
+                {t('hubPages.agentsRunners.teamsTitle', { count: pipeline?.team_count ?? 0 })}
+              </h2>
+              {(pipeline?.teams.length ?? 0) === 0 ? (
+                <div className="rounded-xl border border-dashed border-[var(--app-control-stroke)] bg-[var(--app-surface)] p-6 text-center text-xs text-[var(--app-secondary)]">
+                  {t('hubPages.agentsRunners.teamsEmpty')}
+                </div>
+              ) : (
+                <div className="grid gap-3 md:grid-cols-2">
+                  {pipeline?.teams.map((team) => (
+                    <div key={team.id} className="rounded-xl border border-[var(--app-stroke)] bg-[var(--app-surface)] p-3.5 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-sm font-semibold text-[var(--app-text)]">{team.name}</span>
+                        <div className="flex items-center gap-1.5">
+                          <span className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${statusTone(team.status)}`}>{team.status}</span>
+                          <button
+                            type="button"
+                            onClick={() => void deleteTeam(team.id)}
+                            className="rounded p-1 text-[var(--app-secondary)] hover:bg-[var(--app-hover)] hover:text-red-600"
+                            title={t('hubPages.agentsRunners.deleteTeamBtn')}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                      <p className="mt-1 font-mono text-[10px] text-[var(--app-secondary)]">
+                        {team.id} · {team.source} · {team.agent_ids.length} agents · tier {team.tier} · {team.policy_id}
+                      </p>
+                      {team.repo_path && (
+                        <p className="mt-1 truncate font-mono text-[10px] text-[var(--app-secondary)]">{team.repo_path}</p>
+                      )}
+                      {team.push_branch && (
+                        <span className="mt-1.5 inline-block rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] text-amber-700 dark:text-amber-300">
+                          {t('hubPages.agentsRunners.pushBranchBadge')}
+                        </span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            <section>
+              <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold text-[var(--app-text)]">
+                <Bot className="h-4 w-4 text-[var(--app-accent)]" />
+                {t('hubPages.agentsRunners.agentsTitle', { count: orch?.agent_count ?? 0 })}
+              </h2>
+              {(orch?.agents.length ?? 0) === 0 ? (
+                <div className="rounded-xl border border-dashed border-[var(--app-control-stroke)] bg-[var(--app-surface)] p-6 text-center text-xs text-[var(--app-secondary)]">
+                  {t('hubPages.agentsRunners.agentsEmpty')}
+                </div>
+              ) : (
+                <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+                  {orch?.agents.map((a) => {
+                    const load = pipeline?.agent_load.find((l) => l.id === a.id)
+                    return (
+                      <div key={a.id} className="rounded-xl border border-[var(--app-stroke)] bg-[var(--app-surface)] p-3.5 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate text-sm font-semibold text-[var(--app-text)]">{a.name}</span>
+                          <div className="flex items-center gap-1.5">
+                            <span className="rounded bg-[var(--app-accent-soft)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--app-accent)]">{a.role}</span>
+                            <button
+                              type="button"
+                              onClick={() => void deleteAgent(a.id)}
+                              className="rounded p-1 text-[var(--app-secondary)] hover:bg-[var(--app-hover)] hover:text-red-600"
+                              title={t('hubPages.agentsRunners.deleteAgentBtn')}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                        <p className="mt-1 font-mono text-[10px] text-[var(--app-secondary)]">
+                          {a.id} · runner {a.runner} · model {a.model}
+                        </p>
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                          {a.skills.map((s) => (
+                            <span key={s} className="rounded bg-[var(--app-selected)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--app-secondary)]">{s}</span>
+                          ))}
+                          {a.memory_enabled && (
+                            <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] text-emerald-700 dark:text-emerald-300">
+                              {t('hubPages.agentsRunners.memoryBadge')}
+                            </span>
+                          )}
+                          {(load?.active_tasks ?? 0) > 0 && (
+                            <span className="rounded bg-sky-500/15 px-1.5 py-0.5 font-mono text-[10px] text-sky-700 dark:text-sky-300">
+                              {t('hubPages.agentsRunners.activeTasksBadge', { count: load?.active_tasks ?? 0 })}
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-1.5 truncate font-mono text-[10px] text-[var(--app-secondary)]" title={a.permissions.join(', ')}>
+                          {a.permissions.join(' · ') || '—'}
+                        </p>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </section>
+
+            <section className="rounded-xl border border-[var(--app-stroke)] bg-[var(--app-surface)] p-4">
+              <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold text-[var(--app-text)]">
+                <PlugZap className="h-4 w-4 text-[var(--app-accent)]" />
+                {t('hubPages.agentsRunners.customRunnersTitle', { count: orch?.custom_runner_count ?? 0 })}
+              </h2>
+              <div className="grid gap-2 sm:grid-cols-4">
+                <input value={runnerLabel} onChange={(e) => setRunnerLabel(e.target.value)} placeholder={t('hubPages.agentsRunners.runnerLabelPlaceholder')} className={inputClass} />
+                <select value={runnerKind} onChange={(e) => setRunnerKind(e.target.value as 'cli' | 'remote')} className={inputClass}>
+                  <option value="cli">cli</option>
+                  <option value="remote">remote</option>
+                </select>
+                {runnerKind === 'cli' ? (
+                  <input value={runnerBinary} onChange={(e) => setRunnerBinary(e.target.value)} placeholder={t('hubPages.agentsRunners.runnerBinaryPlaceholder')} className={`font-mono ${inputClass}`} />
+                ) : (
+                  <input value={runnerEndpoint} onChange={(e) => setRunnerEndpoint(e.target.value)} placeholder={t('hubPages.agentsRunners.runnerEndpointPlaceholder')} className={`font-mono sm:col-span-2 ${inputClass}`} />
+                )}
+                <button
+                  type="button"
+                  disabled={teamBusy}
+                  onClick={() => void addRunner()}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+                >
+                  <PlugZap className="h-3.5 w-3.5" />
+                  {t('hubPages.agentsRunners.addRunnerBtn')}
+                </button>
+              </div>
+              {(orch?.custom_runners.length ?? 0) > 0 && (
+                <div className="mt-3 space-y-1.5">
+                  {orch?.custom_runners.map((r) => (
+                    <div key={r.id} className="flex items-center justify-between gap-2 rounded border border-[var(--app-stroke)] bg-[var(--app-layer)] px-2.5 py-1.5 font-mono text-[10px]">
+                      <span className="truncate text-[var(--app-text)]">
+                        {r.label} · {r.kind} · {r.kind === 'cli' ? r.binary : r.endpoint}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void deleteRunner(r.id)}
+                        className="rounded p-1 text-[var(--app-secondary)] hover:bg-[var(--app-hover)] hover:text-red-600"
+                        title={t('hubPages.agentsRunners.deleteRunnerBtn')}
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            <section className="rounded-xl border border-[var(--app-stroke)] bg-[var(--app-surface)] p-4">
+              <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold text-[var(--app-text)]">
+                <GitBranch className="h-4 w-4 text-[var(--app-accent)]" />
+                {t('hubPages.agentsRunners.pipelineTitle', { count: pipeline?.task_count ?? 0 })}
+              </h2>
+              {pipeline?.worker && (
+                <p className="mb-3 font-mono text-[10px] text-[var(--app-secondary)]">
+                  {t('hubPages.agentsRunners.workerQueue', {
+                    queued: pipeline.worker.queued_tasks,
+                    running: pipeline.worker.running_tasks,
+                    max: pipeline.worker.max_workers,
+                    paused: pipeline.worker.paused ? t('hubPages.agentsRunners.workerPaused') : t('hubPages.agentsRunners.workerRunning'),
+                  })}
+                </p>
+              )}
+              <div className="grid gap-2 sm:grid-cols-2">
+                <select value={taskTeamId} onChange={(e) => setTaskTeamId(e.target.value)} className={inputClass}>
+                  {(pipeline?.teams ?? []).map((team) => (
+                    <option key={team.id} value={team.id}>{team.name}</option>
+                  ))}
+                </select>
+                <input value={taskTitle} onChange={(e) => setTaskTitle(e.target.value)} placeholder={t('hubPages.agentsRunners.taskTitlePlaceholder')} className={inputClass} />
+                <input value={taskDesc} onChange={(e) => setTaskDesc(e.target.value)} placeholder={t('hubPages.agentsRunners.taskDescPlaceholder')} className={inputClass} />
+                <input value={taskAccept} onChange={(e) => setTaskAccept(e.target.value)} placeholder={t('hubPages.agentsRunners.taskAcceptPlaceholder')} className={inputClass} />
+              </div>
+              <div className="mt-3 flex justify-end">
+                <button
+                  type="button"
+                  disabled={teamBusy || (pipeline?.teams.length ?? 0) === 0}
+                  onClick={() => void createTask()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+                >
+                  <ListChecks className="h-3.5 w-3.5" />
+                  {t('hubPages.agentsRunners.createTaskBtn')}
+                </button>
+              </div>
+
+              <div className="mt-4 space-y-2">
+                {(pipeline?.tasks.length ?? 0) === 0 ? (
+                  <div className="rounded-xl border border-dashed border-[var(--app-control-stroke)] bg-[var(--app-layer)] p-6 text-center text-xs text-[var(--app-secondary)]">
+                    {t('hubPages.agentsRunners.pipelineEmpty')}
+                  </div>
+                ) : (
+                  pipeline?.tasks.map((task) => (
+                    <div key={task.id} className="rounded-lg border border-[var(--app-stroke)] bg-[var(--app-layer)] px-3 py-2.5 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <span className="font-semibold text-[var(--app-text)]">{task.title}</span>
+                          <span className="ml-2 rounded bg-[var(--app-selected)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--app-secondary)]">
+                            {task.task_type} · {task.priority}
+                          </span>
+                        </div>
+                        <span className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${statusTone(task.status)}`}>{task.status}</span>
+                      </div>
+                      <p className="mt-1 font-mono text-[10px] text-[var(--app-secondary)]">
+                        {task.id}
+                        {task.assigned_agent ? ` · ${task.assigned_agent}` : ''}
+                        {task.commit_sha ? ` · ${task.commit_sha}` : ''}
+                      </p>
+                      {task.review_note && (
+                        <p className="mt-1 text-[11px] text-[var(--app-secondary)]">↳ {task.review_note}</p>
+                      )}
+                      <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                        {(['open', 'rejected', 'failed'].includes(task.status)) && (
+                          <>
+                            <select
+                              value={assignChoice[task.id] ?? ''}
+                              onChange={(e) => setAssignChoice((c) => ({ ...c, [task.id]: e.target.value }))}
+                              className={`max-w-[220px] ${inputClass}`}
+                            >
+                              <option value="">{t('hubPages.agentsRunners.assignAgentPlaceholder')}</option>
+                              {(orch?.agents ?? []).filter((a) => a.status === 'active').map((a) => (
+                                <option key={a.id} value={a.id}>{a.name} ({a.role})</option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              disabled={teamBusy}
+                              onClick={() => void assignTask(task.id)}
+                              className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+                            >
+                              <Play className="h-3 w-3" /> {t('hubPages.agentsRunners.assignBtn')}
+                            </button>
+                          </>
+                        )}
+                        {(['assigned', 'running'].includes(task.status)) && (
+                          <button
+                            type="button"
+                            disabled={teamBusy}
+                            onClick={() => void syncTask(task.id)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-[var(--app-stroke)] bg-[var(--app-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--app-text)] hover:bg-[var(--app-hover)]"
+                          >
+                            <RefreshCw className="h-3 w-3" /> {t('hubPages.agentsRunners.syncBtn')}
+                          </button>
+                        )}
+                        {task.status === 'in_review' && (
+                          <>
+                            <input
+                              value={reviewNotes[task.id] ?? ''}
+                              onChange={(e) => setReviewNotes((c) => ({ ...c, [task.id]: e.target.value }))}
+                              placeholder={t('hubPages.agentsRunners.reviewNotePlaceholder')}
+                              className={`min-w-[160px] flex-1 ${inputClass}`}
+                            />
+                            <button
+                              type="button"
+                              disabled={teamBusy}
+                              onClick={() => void reviewTask(task.id, true)}
+                              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                            >
+                              <Check className="h-3 w-3" /> {t('hubPages.agentsRunners.approveBtn')}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={teamBusy}
+                              onClick={() => void reviewTask(task.id, false)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-red-500/30 bg-red-500/10 px-2.5 py-1 text-[11px] font-medium text-red-700 hover:bg-red-500/20 dark:text-red-300"
+                            >
+                              <X className="h-3 w-3" /> {t('hubPages.agentsRunners.rejectBtn')}
+                            </button>
+                          </>
+                        )}
+                        {task.status === 'approved' && (
+                          <button
+                            type="button"
+                            disabled={teamBusy}
+                            onClick={() => void pushTask(task.id)}
+                            className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+                          >
+                            <GitBranch className="h-3 w-3" /> {t('hubPages.agentsRunners.pushBtn')}
+                          </button>
+                        )}
+                        {(['open', 'assigned', 'running', 'in_review', 'approved'].includes(task.status)) && (
+                          <button
+                            type="button"
+                            disabled={teamBusy}
+                            onClick={() => void cancelTask(task.id)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-[var(--app-stroke)] bg-[var(--app-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--app-secondary)] hover:bg-[var(--app-hover)]"
+                          >
+                            <Trash2 className="h-3 w-3" /> {t('hubPages.agentsRunners.cancelTaskBtn')}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
             </section>
           </div>
         )}

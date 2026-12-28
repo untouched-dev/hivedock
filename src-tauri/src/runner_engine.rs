@@ -64,7 +64,7 @@ fn make_preset(
 }
 
 pub fn runner_presets() -> Vec<RunnerPreset> {
-    vec![
+    let mut presets = vec![
         make_preset("claude", "Claude Code", "claude", &["-p", "--dangerously-skip-permissions", "--output-format", "stream-json"], Some("--resume"), ".mcp.json"),
         make_preset("codex", "Codex CLI", "codex", &["exec", "--json"], Some("resume"), "~/.codex/config.toml"),
         make_preset("gemini", "Gemini CLI", "gemini", &["-p"], Some("--resume"), "~/.gemini/settings.json"),
@@ -74,7 +74,32 @@ pub fn runner_presets() -> Vec<RunnerPreset> {
         make_preset("pi", "Pi", "pi", &["--print"], Some("--session"), ".mcp.json"),
         make_preset("omp", "Oh My Pi", "omp", &["-p"], Some("--resume"), ".mcp.json"),
         make_preset("mastracode", "Mastra Code", "mastracode", &["run"], Some("--session"), ".mcp.json"),
-    ]
+    ];
+    // Merge persistent custom/external runners from the orchestrator registry so
+    // user-added runners are consumable everywhere (hub tool, WebUI, task engine).
+    presets.extend(crate::orchestrator::custom_runner_presets());
+    presets
+}
+
+pub fn find_preset(preset_id: &str) -> Option<RunnerPreset> {
+    runner_presets().into_iter().find(|p| p.id == preset_id)
+}
+
+/// True for the nine built-in CLI presets (as opposed to user-registered
+/// custom runners). Built-ins understand a `--model` flag natively.
+pub fn is_builtin_preset(preset_id: &str) -> bool {
+    matches!(
+        preset_id,
+        "claude"
+            | "codex"
+            | "gemini"
+            | "opencode"
+            | "antigravity"
+            | "copilot"
+            | "pi"
+            | "omp"
+            | "mastracode"
+    )
 }
 
 /// Build the exact command argv for a preset, optional session resume ID, and user overrides.
@@ -143,7 +168,11 @@ mod tests {
 
     #[test]
     fn builds_preset_argv_and_verifies_hmac() {
-        assert_eq!(runner_presets().len(), 9);
+        assert!(
+            runner_presets().len() >= 9,
+            "expected at least the 9 built-in runner presets"
+        );
+        assert!(runner_presets().iter().any(|p| p.id == "claude"));
         let (bin, argv) = build_preset_argv("claude", Some("sess-123"), &["--model".into(), "opus".into()]).unwrap();
         assert_eq!(bin, "claude");
         assert!(argv.contains(&"--resume".to_string()));

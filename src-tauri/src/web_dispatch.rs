@@ -1745,6 +1745,72 @@ pub async fn dispatch(app: &AppHandle, cmd: &str, args: Value) -> Result<Value, 
             let _paused: Option<bool> = web_runtime::decode_optional(&args, "paused", "paused")?;
             unwrap_result_json(crate::tsk_engine::configure_worker(app.clone(), _mw, _paused))
         }
+        // ── Orchestrator: persistent agent roster, custom/external runners,
+        //    auto-built teams and the create→assign→review→push pipeline ──────
+        "orchestrator_status" => {
+            unwrap_result_json(crate::orchestrator::orchestrator_status())
+        }
+        "agent_upsert" => {
+            let _inp: crate::orchestrator::UpsertAgentInput = web_runtime::decode_required(&args, "input", "input")?;
+            unwrap_result_json(crate::orchestrator::upsert_agent(_inp))
+        }
+        "agent_delete" => {
+            let _id: String = web_runtime::decode_required(&args, "id", "id")?;
+            unwrap_result_json(crate::orchestrator::delete_agent(&_id))
+        }
+        "runner_upsert" => {
+            let _inp: crate::orchestrator::UpsertRunnerInput = web_runtime::decode_required(&args, "input", "input")?;
+            unwrap_result_json(crate::orchestrator::upsert_custom_runner(_inp))
+        }
+        "runner_delete" => {
+            let _id: String = web_runtime::decode_required(&args, "id", "id")?;
+            unwrap_result_json(crate::orchestrator::delete_custom_runner(&_id))
+        }
+        "team_build" => {
+            let _inp: crate::orchestrator::BuildTeamInput = web_runtime::decode_required(&args, "input", "input")?;
+            unwrap_result_json(crate::orchestrator::build_team(_inp))
+        }
+        "team_list" => {
+            unwrap_result_json(crate::orchestrator::list_teams())
+        }
+        "team_upsert" => {
+            let _inp: crate::orchestrator::UpsertTeamInput = web_runtime::decode_required(&args, "input", "input")?;
+            unwrap_result_json(crate::orchestrator::upsert_team(_inp))
+        }
+        "team_delete" => {
+            let _id: String = web_runtime::decode_required(&args, "id", "id")?;
+            unwrap_result_json(crate::orchestrator::delete_team(&_id))
+        }
+        "pipeline_status" => {
+            unwrap_result_json(crate::orchestrator::pipeline_status())
+        }
+        "pipeline_task_create" => {
+            let _inp: crate::orchestrator::CreateTaskInput = web_runtime::decode_required(&args, "input", "input")?;
+            unwrap_result_json(crate::orchestrator::create_task(_inp))
+        }
+        "pipeline_task_assign" => {
+            let _task_id: String = web_runtime::decode_required(&args, "task_id", "taskId")?;
+            let _agent_id: String = web_runtime::decode_required(&args, "agent_id", "agentId")?;
+            unwrap_result_json(crate::orchestrator::assign_task(&_task_id, &_agent_id))
+        }
+        "pipeline_task_sync" => {
+            let _task_id: String = web_runtime::decode_required(&args, "task_id", "taskId")?;
+            unwrap_result_json(crate::orchestrator::sync_task(&_task_id))
+        }
+        "pipeline_task_review" => {
+            let _task_id: String = web_runtime::decode_required(&args, "task_id", "taskId")?;
+            let _inp: crate::orchestrator::ReviewTaskInput = web_runtime::decode_required(&args, "input", "input")?;
+            unwrap_result_json(crate::orchestrator::review_task(&_task_id, _inp))
+        }
+        "pipeline_task_push" => {
+            let _task_id: String = web_runtime::decode_required(&args, "task_id", "taskId")?;
+            let _pusher: Option<String> = web_runtime::decode_optional(&args, "pusher_id", "pusherId")?;
+            unwrap_result_json(crate::orchestrator::push_task(&_task_id, _pusher.as_deref()))
+        }
+        "pipeline_task_cancel" => {
+            let _task_id: String = web_runtime::decode_required(&args, "task_id", "taskId")?;
+            unwrap_result_json(crate::orchestrator::cancel_task(&_task_id))
+        }
         _ => Err(format!("Unknown command: {cmd}")),
     }
 }

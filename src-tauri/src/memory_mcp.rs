@@ -945,7 +945,7 @@ fn tool(name: &str, description: &str, input_schema: Value) -> Value {
     json!({ "name": name, "description": description, "inputSchema": input_schema })
 }
 
-fn tools() -> Vec<Value> {
+pub(crate) fn tools() -> Vec<Value> {
     vec![
         tool("recall_memory", "Search the user's shared long-term memory. Two orthogonal filters are supported: `domains` narrows by topic (Where, routed by the decision model by default; low-confidence routing falls back to global recall, and user/MCP-written memories are softly kept in auto mode so they are never silently dropped), while `memory_types` narrows by knowledge kind (What: fact, decision, constraint, preference, open_item, summary). User-written and pinned memories always rank above auto-extracted summaries. Optional date_from/date_to (YYYY-MM-DD or RFC3339, inclusive UTC) filter memories by event_time (falling back to updated_at); omit or leave query empty to browse matching memories chronologically (newest-first).", json!({
             "type": "object", "properties": {
@@ -1375,7 +1375,25 @@ pub(crate) fn shared_skill_read(source: &str, name: &str) -> Result<Value, Strin
     )
 }
 
-fn call_tool(name: &str, arguments: &Value) -> Result<Value, String> {
+/// True for the shared-memory MCP tools the remote `/mcp` hub exposes, so a
+/// remote agent (another server) can recall/save memory over Streamable HTTP
+/// instead of only via the local stdio launcher.
+pub(crate) fn is_memory_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "recall_memory"
+            | "read_memory_evidence"
+            | "list_memory_domains"
+            | "get_user_profile"
+            | "list_shared_skills"
+            | "read_shared_skill"
+            | "save_memory"
+            | "save_user_memory"
+            | "forget_memory"
+    )
+}
+
+pub(crate) fn call_tool(name: &str, arguments: &Value) -> Result<Value, String> {
     match name {
         "recall_memory" => recall(arguments),
         "read_memory_evidence" => {

@@ -81,6 +81,7 @@ mod telemetry_store;
 mod test_http;
 mod thinking;
 pub mod tsk_engine;
+pub mod orchestrator;
 mod updater;
 mod vault_remote;
 mod web_dispatch;
@@ -239,6 +240,12 @@ pub fn run() {
         memory_backend::start_embedding_auto_build_scheduler(app.clone());
         telemetry_store::history_archive::start_history_archive_scheduler(app.clone());
         memory_dreaming::start_memory_dreaming_scheduler(app.clone());
+        // Runner/Task worker loop: drain queued tsk tasks from boot (including any
+        // backlog left by a restart) and dispatch them to the CLI agents
+        // (claude/codex/gemini/opencode) inside the sandbox tier — instead of only
+        // starting lazily on the first enqueue/status call. This is what makes the
+        // runners actually work the task queue off automatically.
+        tsk_engine::ensure_worker_loop(app.clone());
 
         if let Err(error) = web_server::start_web_server(app, &host, port, dist_dir.as_deref()).await {
             eprintln!("[HiveDock WebUI] fatal: {error}");

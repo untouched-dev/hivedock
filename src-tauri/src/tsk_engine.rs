@@ -62,6 +62,10 @@ pub struct TskTask {
     pub worktree_path: Option<String>,
     pub status: String,
     pub priority: String,
+    /// Optional LLM model override ("auto"/empty = runner default). Persisted
+    /// with `#[serde(default)]` so rows written before this field still load.
+    #[serde(default)]
+    pub model: Option<String>,
     pub exit_code: Option<i32>,
     pub git_diff_stat: String,
     pub commit_sha: Option<String>,
@@ -95,6 +99,9 @@ pub struct EnqueueTskInput {
     pub branch_name: Option<String>,
     #[serde(default = "default_priority")]
     pub priority: String,
+    /// Optional LLM model override for the executing agent ("auto" = default).
+    #[serde(default)]
+    pub model: Option<String>,
 }
 
 fn default_feat() -> String { "feat".into() }
@@ -276,7 +283,10 @@ fn priority_rank(priority: &str) -> i64 {
 pub fn list_templates_in(db_path: &Path) -> Result<Vec<TskTemplate>, String> {
     let conn = open_tsk_db(db_path)?;
     let mut stmt = conn
-        .prepare("SELECT data_json FROM tsk_templates ORDER BY builtin DESC, id ASC")
+        // `builtin` lives inside the data_json blob, not as a SQL column —
+        // ordering by it raised "no such column: builtin". Order by id only;
+        // built-in ids (`tpl-tsk-*`) sort deterministically among themselves.
+        .prepare("SELECT data_json FROM tsk_templates ORDER BY id ASC")
         .map_err(|e| e.to_string())?;
     let items = stmt
         .query_map([], |r| r.get::<_, String>(0))
@@ -389,6 +399,12 @@ pub fn enqueue_task_in(db_path: &Path, input: EnqueueTskInput) -> Result<TskTask
         worktree_path: None,
         status: "queued".into(),
         priority: input.priority.clone(),
+        model: input
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .map(String::from),
         exit_code: None,
         git_diff_stat: String::new(),
         commit_sha: None,
@@ -451,13 +467,28 @@ pub fn list_tasks() -> Result<Vec<TskTask>, String> {
     list_tasks_in(&sandbox::sandbox_db_path()?)
 }
 
-pub fn cancel_task(app: AppHandle, id: &str) -> Result<TskTask, String> {
-    let db = sandbox::sandbox_db_path()?;
-    let conn = open_tsk_db(&db)?;
+pub fn get_task_in(db_path: &Path, id: &str) -> Result<TskTask, String> {
+    let conn = open_tsk_db(db_path)?;
+    get_task_conn(&conn, id)
+}
+
+/// Wake the background worker loop so newly enqueued tasks start immediately
+/// instead of waiting for the 3-second poll tick.
+pub fn notify_queue_changed() {
+    notify_channel().notify_waiters();
+}
+
+pub fn cancel_task_in(db_path: &Path, id: &str) -> Result<TskTask, String> {
+    let conn = open_tsk_db(db_path)?;
     let mut task = get_task_conn(&conn, id)?;
     task.status = "cancelled".into();
     task.finished_at = Some(Utc::now().to_rfc3339());
     save_task(&conn, &task)?;
+    Ok(task)
+}
+
+pub fn cancel_task(app: AppHandle, id: &str) -> Result<TskTask, String> {
+    let task = cancel_task_in(&sandbox::sandbox_db_path()?, id)?;
     let _ = app.emit(UPDATED_EVENT, ());
     Ok(task)
 }
@@ -560,17 +591,41 @@ pub fn configure_worker(
 
 // ── Single-Task Isolated Execution (`tsk run`) ───────────────────────────────
 
-fn build_agent_command(agent_kind: &str, rendered_prompt: &str) -> (String, Vec<String>) {
-    match agent_kind {
-        "claude" => (
-            "claude".into(),
-            vec!["-p".into(), rendered_prompt.into(), "--output-format".into(), "text".into()],
-        ),
-        "codex" => ("codex".into(), vec!["exec".into(), rendered_prompt.into()]),
-        "gemini" => ("gemini".into(), vec!["-p".into(), rendered_prompt.into()]),
-        "opencode" => ("opencode".into(), vec!["run".into(), rendered_prompt.into()]),
-        _ => ("sh".into(), vec!["-lc".into(), rendered_prompt.into()]),
+fn build_agent_command(agent_kind: &str, rendered_prompt: &str, model: Option<&str>) -> (String, Vec<String>) {
+    if agent_kind == "shell" {
+        return ("sh".into(), vec!["-lc".into(), rendered_prompt.into()]);
     }
+    // Resolve through the runner presets (built-ins + persistent custom/external
+    // runners from the orchestrator registry) so user-added runners and all 8
+    // CLI presets execute with their unattended flags — not just the four
+    // hard-coded CLIs. Unknown kinds keep the plain-shell fallback.
+    if let Some(preset) = crate::runner_engine::find_preset(agent_kind) {
+        return agent_argv_for(&preset, model, rendered_prompt);
+    }
+    ("sh".into(), vec!["-lc".into(), rendered_prompt.into()])
+}
+
+/// Build the argv for a resolved preset: base args, optional model override
+/// (`--model` for built-ins, `{{MODEL}}` placeholder substitution for custom
+/// runners), then the prompt as the final positional argument.
+fn agent_argv_for(preset: &crate::runner_engine::RunnerPreset, model: Option<&str>, prompt: &str) -> (String, Vec<String>) {
+    let mut argv = preset.base_args.clone();
+    let model = model.map(str::trim).filter(|m| !m.is_empty() && *m != "auto");
+    if let Some(m) = model {
+        if crate::runner_engine::is_builtin_preset(&preset.id) {
+            argv.push("--model".into());
+            argv.push(m.to_string());
+        } else {
+            // Custom runners expose a `{{MODEL}}` placeholder in base_args.
+            for arg in argv.iter_mut() {
+                if arg == "{{MODEL}}" {
+                    *arg = m.to_string();
+                }
+            }
+        }
+    }
+    argv.push(prompt.to_string());
+    (preset.binary.clone(), argv)
 }
 
 fn prepare_worktree(repo_path: &Path, worktree_base: &Path, task_id: &str, branch: &str) -> PathBuf {
@@ -610,7 +665,7 @@ pub async fn run_claimed_task_in(
         task.worktree_path = Some(exec_dir.to_string_lossy().to_string());
     }
 
-    let (program, args) = build_agent_command(&task.agent_kind, &task.rendered_prompt);
+    let (program, args) = build_agent_command(&task.agent_kind, &task.rendered_prompt, task.model.as_deref());
     let tier = SandboxTier::parse(&task.tier);
 
     let run_outcome = sandbox::execute_with_policy_in(
@@ -794,6 +849,46 @@ pub fn ensure_worker_loop(app: AppHandle) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn agent_argv_model_override_and_custom_runner_placeholders() {
+        // Built-in preset: --model override + prompt as final positional arg,
+        // unattended flags preserved from the preset.
+        let claude = crate::runner_engine::find_preset("claude").expect("claude preset");
+        let (bin, argv) = agent_argv_for(&claude, Some("opus"), "do the thing");
+        assert_eq!(bin, "claude");
+        assert!(argv.contains(&"--dangerously-skip-permissions".to_string()));
+        let mpos = argv.iter().position(|a| a == "--model").expect("--model");
+        assert_eq!(argv[mpos + 1], "opus");
+        assert_eq!(argv.last().unwrap(), "do the thing");
+
+        // "auto"/empty models are no-ops.
+        let (_, argv_auto) = agent_argv_for(&claude, Some("auto"), "p");
+        assert!(!argv_auto.contains(&"--model".to_string()));
+
+        // Custom runner: {{MODEL}} placeholder substitution, no --model flag added.
+        let custom = crate::runner_engine::RunnerPreset {
+            id: "runner-x".into(),
+            label: "X".into(),
+            binary: "x".into(),
+            base_args: vec!["run".into(), "--model".into(), "{{MODEL}}".into()],
+            resume_flag: None,
+            mcp_config_hint: String::new(),
+            installed: true,
+            binary_path: Some("x".into()),
+        };
+        let (cbin, argv_c) = agent_argv_for(&custom, Some("gpt-x"), "p");
+        assert_eq!(cbin, "x");
+        assert!(argv_c.contains(&"gpt-x".to_string()));
+        assert!(!argv_c.iter().any(|a| a == "{{MODEL}}"));
+
+        // shell + unknown kinds fall back to a plain shell command.
+        let (sbin, savg) = build_agent_command("shell", "echo hi", None);
+        assert_eq!(sbin, "sh");
+        assert_eq!(savg, vec!["-lc".to_string(), "echo hi".to_string()]);
+        let (ubin, _) = build_agent_command("no-such-runner-xyz", "echo hi", None);
+        assert_eq!(ubin, "sh");
+    }
+
     #[tokio::test]
     async fn tsk_template_worktree_isolation_and_auto_commit_roundtrip() {
         let dir = tempfile::tempdir().unwrap();
@@ -832,6 +927,7 @@ mod tests {
                 auto_commit: true,
                 branch_name: None,
                 priority: "high".into(),
+                model: None,
             },
         )
         .unwrap();

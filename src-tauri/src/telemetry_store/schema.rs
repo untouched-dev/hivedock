@@ -204,6 +204,11 @@ mod tests {
         let path = dir.path().join("classification.sqlite3");
         let store = classification_store_on_disk(&path);
         let item = store.local_l1_memory_snapshot().unwrap().remove(0);
+        // Baseline: a successful save records the classification, so the
+        // contended save below has a previous result that must survive.
+        store.save_memory_domain_classification(&item, &[]).unwrap();
+        assert!(store.completed_memory_domain_classification_ids().unwrap().contains("memory"));
+
         let (locked_tx, locked_rx) = std::sync::mpsc::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel();
         let writer = std::thread::spawn(move || {
@@ -215,16 +220,31 @@ mod tests {
                 [],
             ).unwrap();
             locked_tx.send(()).unwrap();
-            release_rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
-            std::thread::sleep(std::time::Duration::from_millis(150));
+            // The commit happens only when the main thread signals it, so the
+            // contention window never depends on this thread's scheduling. The
+            // old fixed-sleep commit raced the store's 0/100/300ms retry
+            // timeline (attempts sleep 100ms*attempt between tries with
+            // busy_timeout=ZERO) and flapped under full-suite parallel load:
+            // peer-thread wake jitter alone could push the commit past the
+            // third attempt and fail the save with SQLITE_BUSY.
+            release_rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
             transaction.commit().unwrap();
         });
         locked_rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
-        release_tx.send(()).unwrap();
-        // The model response already exists; only this local save is retried.
+
+        // Deterministic: the peer holds the write lock for the whole save, so
+        // all three bounded attempts hit SQLITE_BUSY and the save degrades
+        // gracefully — error names the attempt budget, previous result stays.
         let result = store.save_memory_domain_classification(&item, &[]);
+        let error = result.unwrap_err();
+        assert!(error.contains("3"), "{error}");
+        assert!(store.completed_memory_domain_classification_ids().unwrap().contains("memory"));
+
+        // Release the peer; the next save succeeds and still does not
+        // reclassify (unchanged content hash short-circuits the write).
+        release_tx.send(()).unwrap();
         writer.join().unwrap();
-        result.unwrap();
+        store.save_memory_domain_classification(&item, &[]).unwrap();
         assert!(store.completed_memory_domain_classification_ids().unwrap().contains("memory"));
     }
 

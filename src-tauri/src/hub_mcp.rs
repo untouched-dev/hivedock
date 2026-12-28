@@ -70,6 +70,18 @@ fn required_scope_for_tool(name: &str) -> &'static str {
         | "fleet_task_upsert" | "execute_write" => "workspace:write",
         "fleet_spec_verify" | "fleet_task_run" | "hotplug_invoke" | "llm_chat" | "tsk_task_enqueue" => "runner:exec",
         "system_doctor" => "admin:read",
+        // Shared-memory MCP tools (remote /mcp memory endpoint for agents on
+        // other servers). Reads need memory:read, writes need memory:write.
+        "recall_memory" | "read_memory_evidence" | "list_memory_domains" | "get_user_profile"
+        | "list_shared_skills" | "read_shared_skill" => "memory:read",
+        "save_memory" | "save_user_memory" | "forget_memory" => "memory:write",
+        // Orchestrator roster + custom/external runner management.
+        "orchestrator_status" => "mcp:read",
+        "agent_upsert" | "agent_delete" | "runner_upsert" | "runner_delete" => "mcp:write",
+        // Orchestrator pipeline: teams + task lifecycle (create/assign/review/push).
+        "team_build" | "team_upsert" | "team_delete" | "task_create" | "task_assign"
+        | "task_sync" | "task_review" | "task_push" | "task_cancel" => "workspace:write",
+        "team_list" | "pipeline_status" => "mcp:read",
         _ => "mcp:write",
     }
 }
@@ -793,6 +805,193 @@ fn mcp_tools_list() -> Value {
 
     // Know2Plan BM25 Smart Discovery meta-tools + all 279 Live Catalog functions
     tools.extend(k2p_catalog::mcp_discovery_meta_tools());
+    // Shared-memory MCP tools (recall_memory & co.) so remote agents can use the
+    // memory system over Streamable HTTP /mcp, not just the local stdio launcher.
+    tools.extend(crate::memory_mcp::tools());
+    // Orchestrator roster + custom/external runner management — the production
+    // multi-agent foundation: the operator builds a team of persistent agents
+    // (role, model, skills, system prompt, memory binding) and registers
+    // external runners.
+    tools.extend(vec![
+        json!({
+            "name": "orchestrator_status",
+            "description": "List the persistent orchestrator roster: all agent configs (role, model, skills, system prompt, memory binding, runner, permissions) and all custom/external runners.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        }),
+        json!({
+            "name": "agent_upsert",
+            "description": "Create or update a persistent agent config. The operator uses this to build a team: each agent gets a role, model, runner, skills, system prompt, memory binding and permissions. Pass `id` to update; omit it to create (id derived from name).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string" },
+                    "name": { "type": "string" },
+                    "role": { "type": "string", "enum": ["operator","planner","worker","reviewer","pusher","custom"], "default": "worker" },
+                    "model": { "type": "string", "default": "auto" },
+                    "runner": { "type": "string", "default": "claude" },
+                    "skills": { "type": "array", "items": { "type": "string" } },
+                    "system_prompt": { "type": "string" },
+                    "memory_enabled": { "type": "boolean", "default": true },
+                    "permissions": { "type": "array", "items": { "type": "string" } },
+                    "status": { "type": "string", "enum": ["active","idle","archived"], "default": "active" }
+                },
+                "required": ["name"], "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "agent_delete",
+            "description": "Delete a persistent agent config by id.",
+            "inputSchema": { "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"], "additionalProperties": false }
+        }),
+        json!({
+            "name": "runner_upsert",
+            "description": "Create or update a custom/external runner. kind=cli runs a local binary (merged into the runner presets everywhere); kind=remote targets an HTTP MCP endpoint. Pass `id` to update; omit to create.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string" },
+                    "label": { "type": "string" },
+                    "kind": { "type": "string", "enum": ["cli","remote"], "default": "cli" },
+                    "binary": { "type": "string" },
+                    "base_args": { "type": "array", "items": { "type": "string" } },
+                    "resume_flag": { "type": "string" },
+                    "endpoint": { "type": "string" },
+                    "mcp_config_hint": { "type": "string" }
+                },
+                "required": ["label"], "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "runner_delete",
+            "description": "Delete a custom/external runner by id.",
+            "inputSchema": { "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"], "additionalProperties": false }
+        }),
+        // Orchestrator pipeline: auto-built teams + the task lifecycle
+        // (create → assign → run → review → push) with the one-task-per-agent
+        // invariant and the review gate before the pusher commits.
+        json!({
+            "name": "team_build",
+            "description": "Auto-build a team from a repo path and/or plan text: creates the deterministic roster (planner, N workers, reviewer, pusher) as persistent agents with role, model, runner, skills, system prompt, memory binding and permissions, then persists the team binding them. Idempotent per team id.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string" },
+                    "repo_path": { "type": "string" },
+                    "plan": { "type": "string" },
+                    "workers": { "type": "integer", "minimum": 1, "maximum": 8, "default": 2 },
+                    "runner": { "type": "string", "default": "claude" },
+                    "model": { "type": "string", "default": "auto" },
+                    "tier": { "type": "string", "default": "container" },
+                    "policy_id": { "type": "string", "default": "pol-standard" }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "team_upsert",
+            "description": "Create or update a team manually (agents, repo, plan, tier, policy, push_branch). Pass `id` to update; omit to create (id derived from name).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string" },
+                    "name": { "type": "string" },
+                    "source": { "type": "string", "enum": ["repo","plan","manual"] },
+                    "repo_path": { "type": "string" },
+                    "plan": { "type": "string" },
+                    "agent_ids": { "type": "array", "items": { "type": "string" } },
+                    "tier": { "type": "string" },
+                    "policy_id": { "type": "string" },
+                    "push_branch": { "type": "boolean", "default": false },
+                    "status": { "type": "string", "enum": ["active","archived"] }
+                },
+                "required": ["name"], "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "team_delete",
+            "description": "Delete a team by id. Refused while pipeline tasks still reference it.",
+            "inputSchema": { "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"], "additionalProperties": false }
+        }),
+        json!({
+            "name": "team_list",
+            "description": "List all teams with their agents, repo/plan source, tier/policy and push_branch flag.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        }),
+        json!({
+            "name": "task_create",
+            "description": "Task creator writes a task into a team: lands `open`, unassigned. Provide title, description and acceptance criteria so workers and the reviewer know what done means.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "team_id": { "type": "string" },
+                    "title": { "type": "string" },
+                    "description": { "type": "string" },
+                    "acceptance": { "type": "string" },
+                    "task_type": { "type": "string", "enum": ["feat","fix","refactor","review","test","docs"], "default": "feat" },
+                    "priority": { "type": "string", "enum": ["urgent","high","medium","low"], "default": "medium" }
+                },
+                "required": ["team_id", "title"], "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "task_assign",
+            "description": "Operator assigns exactly one task per agent: enforces that the agent holds no other assigned/running/in-review task, then enqueues the work on the sandboxed runner with the agent's runner, model and composed prompt (system prompt + skills + memory + task spec).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "task_id": { "type": "string" },
+                    "agent_id": { "type": "string" }
+                },
+                "required": ["task_id", "agent_id"], "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "task_sync",
+            "description": "Sync a pipeline task from the runner queue: assigned→running, succeeded→in_review (auto-enqueues the reviewer's own task), failed→failed, cancelled→cancelled.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "task_id": { "type": "string" } },
+                "required": ["task_id"], "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "task_review",
+            "description": "Record the reviewer verdict on an in_review task. Approved unlocks the pusher; rejected sends the task back for rework. Called by the reviewer agent or the operator.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "task_id": { "type": "string" },
+                    "approved": { "type": "boolean" },
+                    "note": { "type": "string" },
+                    "reviewer_id": { "type": "string" }
+                },
+                "required": ["task_id", "approved"], "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "task_push",
+            "description": "Pusher step, hard-gated: only `approved` tasks may be committed/pushed. Commits remaining reviewed changes on the task branch, records the commit sha, and pushes to the remote only when the team's push_branch policy is enabled.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "task_id": { "type": "string" },
+                    "pusher_id": { "type": "string" }
+                },
+                "required": ["task_id"], "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "task_cancel",
+            "description": "Cancel a non-terminal pipeline task (off-ramp); also cancels the pending runner execution and frees the assigned agent.",
+            "inputSchema": {
+                "type": "object", "properties": { "task_id": { "type": "string" } }, "required": ["task_id"], "additionalProperties": false }
+        }),
+        json!({
+            "name": "pipeline_status",
+            "description": "Live pipeline snapshot: syncs assigned/running tasks from the runner queue first, then reports teams, tasks, per-status counts, per-agent load (respecting the one-task invariant) and worker queue state.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        }),
+    ]);
     let mut seen: HashSet<String> = tools
         .iter()
         .filter_map(|t| t.get("name").and_then(Value::as_str).map(String::from))
@@ -1307,6 +1506,137 @@ async fn handle_single_mcp(
                         Err(e) => Err(e),
                     }
                 }
+                other if crate::memory_mcp::is_memory_tool(other) => {
+                    crate::memory_mcp::call_tool(other, &args)
+                        .and_then(|v| serde_json::to_string_pretty(&v).map_err(|e| e.to_string()))
+                }
+                "orchestrator_status" => {
+                    crate::orchestrator::orchestrator_status()
+                        .and_then(|v| serde_json::to_string_pretty(&v).map_err(|e| e.to_string()))
+                }
+                "agent_upsert" => {
+                    match serde_json::from_value::<crate::orchestrator::UpsertAgentInput>(args.clone())
+                    {
+                        Ok(inp) => crate::orchestrator::upsert_agent(inp)
+                            .and_then(|a| serde_json::to_string_pretty(&a).map_err(|e| e.to_string())),
+                        Err(e) => Err(format!("Invalid arguments: {e}")),
+                    }
+                }
+                "agent_delete" => {
+                    let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                    if id.is_empty() {
+                        Err("id is required".into())
+                    } else {
+                        crate::orchestrator::delete_agent(id).map(|b| format!("agent {id} deleted: {b}"))
+                    }
+                }
+                "runner_upsert" => {
+                    match serde_json::from_value::<crate::orchestrator::UpsertRunnerInput>(args.clone())
+                    {
+                        Ok(inp) => crate::orchestrator::upsert_custom_runner(inp)
+                            .and_then(|r| serde_json::to_string_pretty(&r).map_err(|e| e.to_string())),
+                        Err(e) => Err(format!("Invalid arguments: {e}")),
+                    }
+                }
+                "runner_delete" => {
+                    let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                    if id.is_empty() {
+                        Err("id is required".into())
+                    } else {
+                        crate::orchestrator::delete_custom_runner(id).map(|b| format!("runner {id} deleted: {b}"))
+                    }
+                }
+                "team_build" => {
+                    match serde_json::from_value::<crate::orchestrator::BuildTeamInput>(args.clone())
+                    {
+                        Ok(inp) => crate::orchestrator::build_team(inp)
+                            .and_then(|t| serde_json::to_string_pretty(&t).map_err(|e| e.to_string())),
+                        Err(e) => Err(format!("Invalid arguments: {e}")),
+                    }
+                }
+                "team_upsert" => {
+                    match serde_json::from_value::<crate::orchestrator::UpsertTeamInput>(args.clone())
+                    {
+                        Ok(inp) => crate::orchestrator::upsert_team(inp)
+                            .and_then(|t| serde_json::to_string_pretty(&t).map_err(|e| e.to_string())),
+                        Err(e) => Err(format!("Invalid arguments: {e}")),
+                    }
+                }
+                "team_delete" => {
+                    let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                    if id.is_empty() {
+                        Err("id is required".into())
+                    } else {
+                        crate::orchestrator::delete_team(id).map(|b| format!("team {id} deleted: {b}"))
+                    }
+                }
+                "team_list" => {
+                    crate::orchestrator::list_teams()
+                        .and_then(|t| serde_json::to_string_pretty(&t).map_err(|e| e.to_string()))
+                }
+                "task_create" => {
+                    match serde_json::from_value::<crate::orchestrator::CreateTaskInput>(args.clone())
+                    {
+                        Ok(inp) => crate::orchestrator::create_task(inp)
+                            .and_then(|t| serde_json::to_string_pretty(&t).map_err(|e| e.to_string())),
+                        Err(e) => Err(format!("Invalid arguments: {e}")),
+                    }
+                }
+                "task_assign" => {
+                    let task_id = args.get("task_id").and_then(|v| v.as_str()).unwrap_or("");
+                    let agent_id = args.get("agent_id").and_then(|v| v.as_str()).unwrap_or("");
+                    if task_id.is_empty() || agent_id.is_empty() {
+                        Err("task_id and agent_id are required".into())
+                    } else {
+                        crate::orchestrator::assign_task(task_id, agent_id)
+                            .and_then(|t| serde_json::to_string_pretty(&t).map_err(|e| e.to_string()))
+                    }
+                }
+                "task_sync" => {
+                    let task_id = args.get("task_id").and_then(|v| v.as_str()).unwrap_or("");
+                    if task_id.is_empty() {
+                        Err("task_id is required".into())
+                    } else {
+                        crate::orchestrator::sync_task(task_id)
+                            .and_then(|t| serde_json::to_string_pretty(&t).map_err(|e| e.to_string()))
+                    }
+                }
+                "task_review" => {
+                    let task_id = args.get("task_id").and_then(|v| v.as_str()).unwrap_or("");
+                    if task_id.is_empty() {
+                        Err("task_id is required".into())
+                    } else {
+                        match serde_json::from_value::<crate::orchestrator::ReviewTaskInput>(args.clone())
+                        {
+                            Ok(input) => crate::orchestrator::review_task(task_id, input)
+                                .and_then(|t| serde_json::to_string_pretty(&t).map_err(|e| e.to_string())),
+                            Err(e) => Err(format!("Invalid arguments: {e}")),
+                        }
+                    }
+                }
+                "task_push" => {
+                    let task_id = args.get("task_id").and_then(|v| v.as_str()).unwrap_or("");
+                    if task_id.is_empty() {
+                        Err("task_id is required".into())
+                    } else {
+                        let pusher_id = args.get("pusher_id").and_then(|v| v.as_str());
+                        crate::orchestrator::push_task(task_id, pusher_id)
+                            .and_then(|t| serde_json::to_string_pretty(&t).map_err(|e| e.to_string()))
+                    }
+                }
+                "task_cancel" => {
+                    let task_id = args.get("task_id").and_then(|v| v.as_str()).unwrap_or("");
+                    if task_id.is_empty() {
+                        Err("task_id is required".into())
+                    } else {
+                        crate::orchestrator::cancel_task(task_id)
+                            .and_then(|t| serde_json::to_string_pretty(&t).map_err(|e| e.to_string()))
+                    }
+                }
+                "pipeline_status" => {
+                    crate::orchestrator::pipeline_status()
+                        .and_then(|v| serde_json::to_string_pretty(&v).map_err(|e| e.to_string()))
+                }
                 other if k2p_catalog::is_k2p_tool(other) => {
                     match K2pStore::open_default() {
                         Ok(store) => store
@@ -1419,7 +1749,7 @@ mod tests {
     fn mcp_tools_list_exposes_all_hub_tsk_sharbh_and_279_k2p_tools() {
         let payload = mcp_tools_list();
         let tools = payload["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 327);
+        assert_eq!(tools.len(), 351);
         let names: HashSet<&str> = tools
             .iter()
             .filter_map(|t| t["name"].as_str())
@@ -1458,6 +1788,30 @@ mod tests {
             "run_ai_agent",
             "create_agent_workflow",
             "view_issue_images",
+            "recall_memory",
+            "save_memory",
+            "forget_memory",
+            "get_user_profile",
+            "list_memory_domains",
+            "list_shared_skills",
+            "read_shared_skill",
+            "read_memory_evidence",
+            "orchestrator_status",
+            "agent_upsert",
+            "agent_delete",
+            "runner_upsert",
+            "runner_delete",
+            "team_build",
+            "team_upsert",
+            "team_delete",
+            "team_list",
+            "task_create",
+            "task_assign",
+            "task_sync",
+            "task_review",
+            "task_push",
+            "task_cancel",
+            "pipeline_status",
         ] {
             assert!(names.contains(required), "missing MCP tool: {required}");
         }
