@@ -3893,6 +3893,8 @@ const en: TranslationSchema = {
       taskPushed: 'Pusher committed the reviewed work.',
       cancelTaskBtn: 'Cancel',
       taskCancelled: 'Task cancelled.',
+      deleteTaskBtn: 'Delete',
+      taskDeleted: 'Task deleted.',
     },
   },
 }

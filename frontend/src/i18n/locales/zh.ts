@@ -3891,6 +3891,8 @@ const zh = {
       taskPushed: '推送者已提交已审查的工作。',
       cancelTaskBtn: '取消',
       taskCancelled: '任务已取消。',
+      deleteTaskBtn: '删除',
+      taskDeleted: '任务已删除。',
     },
   },
 }

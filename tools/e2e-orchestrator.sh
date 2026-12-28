@@ -80,7 +80,7 @@ LIST=$(mcp 1 tools/list)
 TOOL_COUNT=$(printf '%s' "$LIST" | jq '.result.tools | length' 2>/dev/null || echo 0)
 if [[ "$TOOL_COUNT" -ge 351 ]]; then ok "tool count $TOOL_COUNT (>= 351)"; else bad "tool count $TOOL_COUNT < 351"; fi
 MISSING=0
-for tool in team_build team_list team_upsert team_delete task_create task_assign task_sync task_review task_push task_cancel pipeline_status orchestrator_status agent_upsert agent_delete runner_upsert runner_delete; do
+for tool in team_build team_list team_upsert team_delete task_create task_assign task_sync task_review task_push task_cancel task_delete pipeline_status orchestrator_status agent_upsert agent_delete runner_upsert runner_delete; do
   if ! printf '%s' "$LIST" | jq -e --arg t "$tool" '.result.tools | map(.name) | index($t)' >/dev/null 2>&1; then
     bad "tool missing: $tool"
     MISSING=1

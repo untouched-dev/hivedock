@@ -80,7 +80,7 @@ fn required_scope_for_tool(name: &str) -> &'static str {
         "agent_upsert" | "agent_delete" | "runner_upsert" | "runner_delete" => "mcp:write",
         // Orchestrator pipeline: teams + task lifecycle (create/assign/review/push).
         "team_build" | "team_upsert" | "team_delete" | "task_create" | "task_assign"
-        | "task_sync" | "task_review" | "task_push" | "task_cancel" => "workspace:write",
+        | "task_sync" | "task_review" | "task_push" | "task_cancel" | "task_delete" => "workspace:write",
         "team_list" | "pipeline_status" => "mcp:read",
         _ => "mcp:write",
     }
@@ -987,6 +987,12 @@ fn mcp_tools_list() -> Value {
                 "type": "object", "properties": { "task_id": { "type": "string" } }, "required": ["task_id"], "additionalProperties": false }
         }),
         json!({
+            "name": "task_delete",
+            "description": "Delete a pipeline task row (history hygiene). Any pending runner execution is cancelled first. Teams cascade-delete their terminal (pushed/cancelled) task rows.",
+            "inputSchema": {
+                "type": "object", "properties": { "task_id": { "type": "string" } }, "required": ["task_id"], "additionalProperties": false }
+        }),
+        json!({
             "name": "pipeline_status",
             "description": "Live pipeline snapshot: syncs assigned/running tasks from the runner queue first, then reports teams, tasks, per-status counts, per-agent load (respecting the one-task invariant) and worker queue state.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
@@ -1633,6 +1639,14 @@ async fn handle_single_mcp(
                             .and_then(|t| serde_json::to_string_pretty(&t).map_err(|e| e.to_string()))
                     }
                 }
+                "task_delete" => {
+                    let task_id = args.get("task_id").and_then(|v| v.as_str()).unwrap_or("");
+                    if task_id.is_empty() {
+                        Err("task_id is required".into())
+                    } else {
+                        crate::orchestrator::delete_task(task_id).map(|b| format!("task {task_id} deleted: {b}"))
+                    }
+                }
                 "pipeline_status" => {
                     crate::orchestrator::pipeline_status()
                         .and_then(|v| serde_json::to_string_pretty(&v).map_err(|e| e.to_string()))
@@ -1749,7 +1763,7 @@ mod tests {
     fn mcp_tools_list_exposes_all_hub_tsk_sharbh_and_279_k2p_tools() {
         let payload = mcp_tools_list();
         let tools = payload["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 351);
+        assert_eq!(tools.len(), 352);
         let names: HashSet<&str> = tools
             .iter()
             .filter_map(|t| t["name"].as_str())
@@ -1811,6 +1825,7 @@ mod tests {
             "task_review",
             "task_push",
             "task_cancel",
+            "task_delete",
             "pipeline_status",
         ] {
             assert!(names.contains(required), "missing MCP tool: {required}");

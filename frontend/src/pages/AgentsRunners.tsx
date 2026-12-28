@@ -626,6 +626,10 @@ export function AgentsRunners({ active = true }: { active?: boolean }) {
     await runTeamAction(() => invoke('pipeline_task_cancel', { task_id: taskId }), t('hubPages.agentsRunners.taskCancelled'))
   }
 
+  async function deleteTask(taskId: string) {
+    await runTeamAction(() => invoke('pipeline_task_delete', { task_id: taskId }), t('hubPages.agentsRunners.taskDeleted'))
+  }
+
   async function deleteTeam(teamId: string) {
     await runTeamAction(() => invoke('team_delete', { id: teamId }), t('hubPages.agentsRunners.teamDeleted'))
   }
@@ -1514,6 +1518,16 @@ export function AgentsRunners({ active = true }: { active?: boolean }) {
                             className="inline-flex items-center gap-1 rounded-lg border border-[var(--app-stroke)] bg-[var(--app-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--app-secondary)] hover:bg-[var(--app-hover)]"
                           >
                             <Trash2 className="h-3 w-3" /> {t('hubPages.agentsRunners.cancelTaskBtn')}
+                          </button>
+                        )}
+                        {(['pushed', 'cancelled'].includes(task.status)) && (
+                          <button
+                            type="button"
+                            disabled={teamBusy}
+                            onClick={() => void deleteTask(task.id)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-red-500/30 bg-red-500/10 px-2.5 py-1 text-[11px] font-medium text-red-700 hover:bg-red-500/20 dark:text-red-300"
+                          >
+                            <Trash2 className="h-3 w-3" /> {t('hubPages.agentsRunners.deleteTaskBtn')}
                           </button>
                         )}
                       </div>

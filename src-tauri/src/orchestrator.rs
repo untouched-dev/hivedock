@@ -562,12 +562,22 @@ pub fn upsert_team_in(path: &Path, input: UpsertTeamInput) -> Result<Team, Strin
 }
 
 pub fn delete_team_in(path: &Path, id: &str) -> Result<bool, String> {
-    let conn = open_db(path)?;
     let tasks = list_tasks_in(path)?;
-    if tasks.iter().any(|t| t.team_id == id) {
+    if let Some(active) = tasks
+        .iter()
+        .find(|t| t.team_id == id && !matches!(t.status.as_str(), "pushed" | "cancelled"))
+    {
         return Err(format!(
-            "team '{id}' still has pipeline tasks; cancel or delete them first"
+            "team '{id}' still has live pipeline task '{}' ({}); cancel or delete it first",
+            active.id, active.status
         ));
+    }
+    // Terminal task rows (pushed/cancelled) are dead history — the pushed
+    // commits live on in git regardless — so deleting the team cascades them.
+    let conn = open_db(path)?;
+    for task in tasks.iter().filter(|t| t.team_id == id) {
+        conn.execute("DELETE FROM orch_tasks WHERE id = ?1", params![task.id])
+            .map_err(|e| e.to_string())?;
     }
     let n = conn
         .execute("DELETE FROM orch_teams WHERE id = ?1", params![id])
@@ -1851,13 +1861,18 @@ mod tests {
             .unwrap()
             .contains("lgtm"));
 
-        // Live snapshot + team-delete guard.
+        // Live snapshot + team-delete guard (live tasks block, terminal ones cascade).
         let status = pipeline_status_in(&db, &tsk_db).unwrap();
         assert_eq!(status["task_counts"]["pushed"], 1);
         assert_eq!(status["team_count"], 1);
         assert!(delete_team_in(&db, &team.id)
             .unwrap_err()
-            .contains("pipeline tasks"));
+            .contains("live pipeline task"));
+        // Cancel the open second task, then the team goes and takes the
+        // terminal task rows (pushed + cancelled) with it.
+        cancel_task_in(&db, &tsk_db, &task2.id).unwrap();
+        assert!(delete_team_in(&db, &team.id).unwrap());
+        assert!(list_tasks_in(&db).unwrap().is_empty());
     }
 
     #[test]

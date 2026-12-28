@@ -1811,6 +1811,10 @@ pub async fn dispatch(app: &AppHandle, cmd: &str, args: Value) -> Result<Value, 
             let _task_id: String = web_runtime::decode_required(&args, "task_id", "taskId")?;
             unwrap_result_json(crate::orchestrator::cancel_task(&_task_id))
         }
+        "pipeline_task_delete" => {
+            let _task_id: String = web_runtime::decode_required(&args, "task_id", "taskId")?;
+            unwrap_result_json(crate::orchestrator::delete_task(&_task_id))
+        }
         _ => Err(format!("Unknown command: {cmd}")),
     }
 }
