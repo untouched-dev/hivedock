@@ -13,6 +13,9 @@ src-tauri/.tauri/
 # Cargo.lock
 # 云端 Vault 服务的构建产物
 vault/target/
+vault/*.sqlite3
+vault/*.sqlite3-shm
+vault/*.sqlite3-wal
 
 # ---------- Build artifacts ----------
 *.log

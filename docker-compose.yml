@@ -102,6 +102,44 @@ services:
       retries: 3
       start_period: 10s
 
+  # Cloud Vault Sidecar (agent-manager-vault): Remote MCP (Streamable HTTP /mcp)
+  # + REST /memory/* fuer mobile/remote Geraete. Laeuft im Zero-Knowledge-Modus
+  # blind mit, sofern VAULT_SYNC_PASSWORD in der Secrets-Datei gesetzt ist
+  # (dann leitet der Server den E2E-Schluessel nur im Speicher ab). Die
+  # Upstream-Bridge spiegelt das verschluesselte vault.amv-Envelope bidirektional
+  # mit AmberDAV. Secrets (PAT, Sync-Passwort, WebDAV-Zugang) kommen aus
+  # /srv/workspace/secrets/hivedock/vault.env (chmod 600) - nie in dieses Repo.
+  vault:
+    build:
+      context: ./vault
+      dockerfile: Dockerfile
+    container_name: hivedock-vault
+    restart: unless-stopped
+    env_file:
+      - /srv/workspace/secrets/hivedock/vault.env
+    environment:
+      VAULT_DB: "/data/vault.sqlite3"
+      PORT: "8787"
+    volumes:
+      - hivedock_vault_data:/data
+    networks:
+      - bkg_net
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=bkg_net"
+      - "traefik.http.routers.hivedock-vault.rule=Host(`vault.untouched.dev`)"
+      - "traefik.http.routers.hivedock-vault.entrypoints=websecure"
+      - "traefik.http.routers.hivedock-vault.tls=true"
+      - "traefik.http.routers.hivedock-vault.tls.certresolver=le"
+      - "traefik.http.routers.hivedock-vault.service=hivedock-vault"
+      - "traefik.http.services.hivedock-vault.loadbalancer.server.port=8787"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8787/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
   # Real CLI Agents Sidecar: installs official @anthropic-ai/claude-code,
   # @openai/codex, and @google/gemini-cli into shared /opt/agents volume so
   # both hivedock-agents and hivedock-webui can execute real agent CLIs.
@@ -137,10 +175,38 @@ services:
       retries: 3
       start_period: 20s
 
+  ollama:
+    image: docker.io/ollama/ollama:latest
+    ports:
+      - 7869:11434
+    volumes:
+      - .:/code
+      - ./ollama/ollama:/root/.ollama
+    container_name: ollama
+    pull_policy: always
+    tty: true
+    restart: always
+    environment:
+      - OLLAMA_KEEP_ALIVE=24h
+      - OLLAMA_HOST=0.0.0.0
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=bkg_net"
+      - "traefik.http.routers.ollama.rule=Host(`ollama.untouched.dev`)"
+      - "traefik.http.routers.ollama.entrypoints=websecure"
+      - "traefik.http.routers.ollama.tls=true"
+      - "traefik.http.routers.ollama.tls.certresolver=le"
+      - "traefik.http.routers.ollama.service=ollama"
+      - "traefik.http.services.ollama.loadbalancer.server.port=11434"
+    networks:
+      - bkg_net
+
+
 volumes:
   hivedock_data:
   hivedock_agents_opt:
   amberdav_data:
+  hivedock_vault_data:
 
 secrets:
   hivedock_api_key:
