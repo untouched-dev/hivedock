@@ -1637,6 +1637,246 @@ pub fn release_plan(
     })
 }
 
+/// Input for one-step plan generation (Mission step 5): turns the approved
+/// proposals of a team into a versioned, structured implementation plan and
+/// binds the resulting tasks to it. The plan lands `draft` — the operator
+/// refines it and releases it through the approval gate.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct GeneratePlanInput {
+    pub team_id: String,
+    /// Specific proposals; omit to take all approved (or all, when
+    /// `only_approved` is false).
+    #[serde(default)]
+    pub proposal_ids: Option<Vec<String>>,
+    #[serde(default = "default_true")]
+    pub only_approved: bool,
+    /// Optional explicit plan id; generated when empty.
+    #[serde(default)]
+    pub plan_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct GeneratedPlan {
+    pub plan: ProjectPlan,
+    pub version: PlanVersion,
+    pub tasks: Vec<PipelineTask>,
+    pub skipped: usize,
+    pub plan_markdown: String,
+}
+
+/// One-step plan generation (Mission step 5): builds a structured plan
+/// document (phases, milestones, tasks with dependencies, acceptance
+/// criteria, QA, security, integration/deployment, docs, monitoring/rollback
+/// and readiness criteria) from the team's approved proposals, binds the
+/// tasks to the plan, and stores the first plan version. Lands `draft`; the
+/// operator releases it via [`release_plan`].
+pub fn generate_plan(input: GeneratePlanInput) -> Result<GeneratedPlan, String> {
+    let hub = hub()?;
+    block_on_agora(async {
+        let team = team_get(&hub.pg, &input.team_id.trim())
+            .await?
+            .ok_or_else(|| format!("team '{}' not found", input.team_id))?;
+
+        // Select the proposals to build the plan from.
+        let proposals = proposal_list(&hub.pg, None).await?;
+        let mut selected: Vec<RepoProposal> = Vec::new();
+        let mut skipped = 0usize;
+        for prop in proposals {
+            let repo_matches = team
+                .repo_path
+                .as_deref()
+                .map(|r| prop.repo_path == r)
+                .unwrap_or(false);
+            let explicit = input
+                .proposal_ids
+                .as_ref()
+                .map(|ids| ids.contains(&prop.id))
+                .unwrap_or(false);
+            if !repo_matches && !explicit {
+                skipped += 1;
+                continue;
+            }
+            let chosen = match &input.proposal_ids {
+                Some(ids) => ids.contains(&prop.id),
+                None => !input.only_approved || prop.status == "approved",
+            };
+            if !chosen || prop.status == "converted" {
+                skipped += 1;
+                continue;
+            }
+            selected.push(prop);
+        }
+
+        // The plan id (explicit or derived), created as a draft.
+        let plan_id = match input.plan_id.as_deref().map(str::trim) {
+            Some(id) if !id.is_empty() => id.to_string(),
+            _ => format!("plan-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
+        };
+
+        // Convert the selected proposals into tasks bound to the plan.
+        let mut tasks: Vec<PipelineTask> = Vec::new();
+        for prop in selected.clone() {
+            let description = format!(
+                "{}\n\nQuelle: {}:{}",
+                prop.snippet, prop.source_file, prop.source_line
+            );
+            let task = do_create_task(
+                &hub.pg,
+                CreateTaskInput {
+                    team_id: team.id.clone(),
+                    title: prop.title.clone(),
+                    description,
+                    acceptance: String::new(),
+                    task_type: "feat".into(),
+                    priority: "medium".into(),
+                    depends_on: Vec::new(),
+                    plan_id: Some(plan_id.clone()),
+                },
+            )
+            .await?;
+            let mut converted = prop.clone();
+            converted.status = "converted".into();
+            converted.task_id = Some(task.id.clone());
+            converted.updated_at = now();
+            proposal_upsert(
+                &hub.pg,
+                &converted,
+                false,
+                "proposal.converted",
+                json!({ "id": converted.id, "task_id": task.id }),
+            )
+            .await?;
+            tasks.push(task);
+        }
+
+        // Structured plan document (operator-refinable defaults).
+        let task_entries: Vec<Value> = tasks
+            .iter()
+            .map(|t| {
+                json!({
+                    "id": t.id,
+                    "title": t.title,
+                    "acceptance": t.acceptance,
+                    "depends_on": t.depends_on,
+                    "status": t.status,
+                })
+            })
+            .collect();
+        let plan_json = json!({
+            "phases": [
+                { "id": "development", "name": "Development", "milestone": "Features implemented & reviewed" },
+                { "id": "quality", "name": "Quality Assurance", "milestone": "Tests & reviews pass" },
+                { "id": "integration", "name": "Integration & Deployment", "milestone": "Integrated & deployed to staging" },
+                { "id": "operations", "name": "Operations", "milestone": "Monitoring & rollback verified" },
+            ],
+            "tasks": task_entries,
+            "acceptance_criteria": "Each task's acceptance criteria must be met and verified by the reviewer.",
+            "qa": "Full test suite green; regression coverage for changed paths.",
+            "security": "Security review of changes; no new critical findings.",
+            "integration_deployment": "Task branches integrated; staging deployment verified.",
+            "docs": "Documentation updated for shipped changes.",
+            "monitoring_rollback": "Monitoring/logging in place; rollback path verified.",
+            "readiness_criteria": [
+                "all tasks pushed",
+                "no failed tasks",
+                "plan released",
+                "tests pass",
+                "security checks pass",
+                "rollback verified",
+            ],
+        });
+
+        let ts = now();
+        let existing = plan_get(&hub.pg, &plan_id).await?;
+        let plan = ProjectPlan {
+            id: plan_id.clone(),
+            repo_id: existing.as_ref().and_then(|p| p.repo_id.clone()),
+            team_id: Some(team.id.clone()),
+            status: existing.as_ref().map(|p| p.status.clone()).unwrap_or_else(|| "draft".into()),
+            current_version: 0,
+            plan_json: plan_json.clone(),
+            created_at: existing.as_ref().map(|p| p.created_at.clone()).unwrap_or_else(|| ts.clone()),
+            updated_at: ts.clone(),
+        };
+        plan_upsert(&hub.pg, &plan, false, "plan.generated", json!({ "id": plan.id })).await?;
+
+        // Store version 1 (task list + structure).
+        let version = 1i64;
+        let ver = PlanVersion {
+            id: format!("planver-{}", uuid::Uuid::new_v4().simple()),
+            plan_id: plan_id.clone(),
+            version,
+            plan_json: plan_json.clone(),
+            created_by: "orchestrator".into(),
+            note: "generated from approved proposals".into(),
+            created_at: now(),
+        };
+        let ver_plan_json = serde_json::to_string(&ver.plan_json).unwrap_or_else(|_| "{}".into());
+        let vv = PgInt(version);
+        let mut plan_v1 = plan.clone();
+        plan_v1.current_version = version;
+        let raw_plan = serde_json::to_string(&plan_v1).map_err(|e| e.to_string())?;
+        let repo_id_p = opt_str(&plan_v1.repo_id);
+        let team_id_p = opt_str(&plan_v1.team_id);
+        let pv = PgInt(version);
+        let seq = hub.pg.next_event_seq().await?;
+        let mut c = hub.pg.acquire().await.map_err(|e| e.to_string())?;
+        let tx = c.transaction().await.map_err(|e| e.to_string())?;
+        tx.execute(
+            "INSERT INTO hd_plan_versions (id, plan_id, version, plan_json, created_by, note, created_at)
+             VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(id) DO NOTHING",
+            &[&ver.id, &ver.plan_id, &vv, &ver_plan_json, &ver.created_by, &ver.note, &ver.created_at],
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        tx.execute(
+            "INSERT INTO hd_plans (id, repo_id, team_id, status, current_version, data_json, created_at, updated_at)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+             ON CONFLICT(id) DO UPDATE SET repo_id=$2, team_id=$3, status=$4, current_version=$5, data_json=$6, updated_at=$8",
+            &[&plan_v1.id, &repo_id_p, &team_id_p, &plan_v1.status, &pv, &raw_plan, &plan_v1.created_at, &plan_v1.updated_at],
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        let ev = events::insert_event_row_tx(
+            &tx,
+            seq,
+            "orchestrator",
+            "plan.generated",
+            "orchestrator",
+            None,
+            json!({ "plan_id": plan_id, "tasks": tasks.len(), "version": version }),
+        )
+        .await?;
+        tx.commit().await.map_err(|e| e.to_string())?;
+        events::broadcast_event(&ev);
+
+        // Markdown summary.
+        let mut plan_lines = vec![
+            format!("# Plan: {} ({})", team.name, plan_id),
+            String::new(),
+            format!("- Status: draft · Version: {version} · Tasks: {}", tasks.len()),
+            String::new(),
+            "## Tasks".to_string(),
+        ];
+        for t in &tasks {
+            plan_lines.push(format!("- [ ] {} (`{}`)", t.title, t.id));
+        }
+        plan_lines.push(String::new());
+        plan_lines.push("## Phases".to_string());
+        for phase in ["Development", "Quality Assurance", "Integration & Deployment", "Operations"] {
+            plan_lines.push(format!("- {phase}"));
+        }
+
+        Ok(GeneratedPlan {
+            plan: plan_v1,
+            version: ver,
+            tasks,
+            skipped,
+            plan_markdown: plan_lines.join("\n"),
+        })
+    })
+}
+
 /// Verifiable production-readiness assessment for a team's pipeline
 /// (Mission step 11). Checks clear criteria and produces a report as the
 /// evidence base for a (separately approved) production deployment. It does
@@ -3786,6 +4026,77 @@ mod tests {
 
         let _ = delete_task(&task.id);
         let _ = delete_task(&task2.id);
+        let _ = delete_team(&team.id);
+    }
+
+    #[test]
+    fn generate_plan_builds_versioned_draft_from_approved_proposals() {
+        ensure_hub();
+        if AgoraHub::try_global().is_none() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(
+            repo.join("plan.md"),
+            "# Plan\n## Noch umzusetzen:\n- Generate Alpha\n- Generate Beta\n",
+        )
+        .unwrap();
+        let repo_str = repo.to_string_lossy().to_string();
+
+        // Scan → proposals; approve only the first.
+        let scanned = scan_repo_for_proposals(ScanRepoInput {
+            repo_path: repo_str.clone(),
+            max_proposals: None,
+        })
+        .unwrap();
+        assert!(!scanned.is_empty());
+        let alpha = scanned
+            .iter()
+            .find(|p| p.title == "Generate Alpha")
+            .cloned()
+            .expect("alpha proposal");
+        review_proposal(&alpha.id, true, "tester").unwrap();
+
+        let team = build_team(BuildTeamInput {
+            name: Some(format!(
+                "Gen {}",
+                uuid::Uuid::new_v4().simple().to_string()[..8].to_string()
+            )),
+            repo_path: Some(repo_str.clone()),
+            workers: 1,
+            ..Default::default()
+        })
+        .unwrap();
+
+        // One-step plan generation from the approved proposal.
+        let gen = generate_plan(GeneratePlanInput {
+            team_id: team.id.clone(),
+            proposal_ids: None,
+            only_approved: true,
+            plan_id: None,
+        })
+        .unwrap();
+        assert_eq!(gen.plan.status, "draft");
+        assert_eq!(gen.plan.current_version, 1);
+        assert_eq!(gen.version.version, 1);
+        // Only the approved proposal became a task, bound to the plan.
+        assert_eq!(gen.tasks.len(), 1);
+        assert_eq!(gen.tasks[0].title, "Generate Alpha");
+        assert_eq!(gen.tasks[0].plan_id.as_deref(), Some(gen.plan.id.as_str()));
+        // The structured plan document carries the standard sections.
+        assert!(gen.plan.plan_json.get("phases").is_some());
+        assert!(gen.plan.plan_json.get("readiness_criteria").is_some());
+        assert!(gen.plan_markdown.contains("Generate Alpha"));
+        // The version is stored in Agora.
+        assert_eq!(list_plan_versions(&gen.plan.id).unwrap().len(), 1);
+
+        // Cleanup.
+        for t in &gen.tasks {
+            let _ = cancel_task(&t.id);
+            let _ = delete_task(&t.id);
+        }
         let _ = delete_team(&team.id);
     }
 }

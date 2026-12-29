@@ -83,7 +83,8 @@ fn required_scope_for_tool(name: &str) -> &'static str {
         | "task_sync" | "task_review" | "task_push" | "task_cancel" | "task_delete" => "workspace:write",
         "team_list" | "pipeline_status" | "production_readiness" => "mcp:read",
         // Repo registration + plan versioning + approval gate (Mission steps 1 & 7).
-        "repo_register" | "repo_delete" | "plan_upsert" | "plan_version_save" | "plan_release" => "workspace:write",
+        "repo_register" | "repo_delete" | "plan_upsert" | "plan_version_save" | "plan_release"
+        | "generate_plan" => "workspace:write",
         "repo_list" | "plan_list" | "plan_get" | "plan_versions_list" => "mcp:read",
         _ => "mcp:write",
     }
@@ -1082,6 +1083,21 @@ fn mcp_tools_list() -> Value {
                 "required": ["plan_id", "approved"], "additionalProperties": false
             }
         }),
+        // One-step plan generation (Mission step 5).
+        json!({
+            "name": "generate_plan",
+            "description": "One-step plan generation (Mission step 5): turns a team's approved proposals into a versioned, structured implementation plan (phases, milestones, tasks with dependencies, acceptance criteria, QA, security, integration/deployment, docs, monitoring/rollback, readiness criteria), binds the tasks to the plan, and stores the first version. Lands `draft` — release it via plan_release (approval gate).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "team_id": { "type": "string" },
+                    "proposal_ids": { "type": "array", "items": { "type": "string" } },
+                    "only_approved": { "type": "boolean", "default": true },
+                    "plan_id": { "type": "string" }
+                },
+                "required": ["team_id"], "additionalProperties": false
+            }
+        }),
         // Production-readiness assessment (Mission step 11).
         json!({
             "name": "production_readiness",
@@ -1820,6 +1836,14 @@ async fn handle_single_mcp(
                             .and_then(|r| serde_json::to_string_pretty(&r).map_err(|e| e.to_string()))
                     }
                 }
+                "generate_plan" => {
+                    match serde_json::from_value::<crate::orchestrator::GeneratePlanInput>(args.clone())
+                    {
+                        Ok(inp) => crate::orchestrator::generate_plan(inp)
+                            .and_then(|r| serde_json::to_string_pretty(&r).map_err(|e| e.to_string())),
+                        Err(e) => Err(format!("Invalid arguments: {e}")),
+                    }
+                }
                 "production_readiness" => {
                     let team_id = args.get("team_id").and_then(|v| v.as_str()).unwrap_or("");
                     if team_id.is_empty() {
@@ -1941,7 +1965,7 @@ mod tests {
     fn mcp_tools_list_exposes_all_hub_tsk_sharbh_and_279_k2p_tools() {
         let payload = mcp_tools_list();
         let tools = payload["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 362);
+        assert_eq!(tools.len(), 363);
         let names: HashSet<&str> = tools
             .iter()
             .filter_map(|t| t["name"].as_str())
