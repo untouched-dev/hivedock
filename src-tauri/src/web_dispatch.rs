@@ -101,6 +101,10 @@ pub async fn dispatch(app: &AppHandle, cmd: &str, args: Value) -> Result<Value, 
             let _telemetry_state = web_runtime::Manager::try_state(app).ok_or_else(|| "Required server state missing".to_string())?;
             unwrap_result_json(crate::memory_backend::memory_semantic_index_build(_telemetry_state, app.clone()).await)
         }
+        "memory_semantic_model_list" => {
+            let _telemetry_state = web_runtime::Manager::try_state(app).ok_or_else(|| "Required server state missing".to_string())?;
+            unwrap_result_json(crate::memory_backend::memory_semantic_model_list(_telemetry_state).await)
+        }
         "memory_embedding_auto_build_get" => {
             let _telemetry_state = web_runtime::Manager::try_state(app).ok_or_else(|| "Required server state missing".to_string())?;
             unwrap_result_json(crate::memory_backend::memory_embedding_auto_build_get(_telemetry_state))
@@ -1783,6 +1787,44 @@ pub async fn dispatch(app: &AppHandle, cmd: &str, args: Value) -> Result<Value, 
         }
         "pipeline_status" => {
             unwrap_result_json(crate::orchestrator::pipeline_status())
+        }
+        // LM Studio (llmster) Admin plugin — model load/unload/download + keys.
+        "lm_admin_status" => {
+            unwrap_result_json(crate::lm_admin::status().await)
+        }
+        "lm_admin_load" => {
+            let _model: String = web_runtime::decode_required(&args, "model", "model")?;
+            unwrap_result_json(crate::lm_admin::load(_model).await)
+        }
+        "lm_admin_unload" => {
+            let _instance_id: String = web_runtime::decode_required(&args, "instance_id", "instanceId")?;
+            unwrap_result_json(crate::lm_admin::unload(_instance_id).await)
+        }
+        "lm_admin_download" => {
+            let _model: String = web_runtime::decode_required(&args, "model", "model")?;
+            let _quantization: Option<String> = web_runtime::decode_optional(&args, "quantization", "quantization")?;
+            unwrap_result_json(crate::lm_admin::download(_model, _quantization).await)
+        }
+        "lm_admin_download_status" => {
+            let _job_id: String = web_runtime::decode_required(&args, "job_id", "jobId")?;
+            unwrap_result_json(crate::lm_admin::download_status(_job_id).await)
+        }
+        "lm_admin_keys_list" => {
+            unwrap_result_json(crate::lm_admin::list_keys())
+        }
+        "lm_admin_key_create" => {
+            let _name: String = web_runtime::decode_required(&args, "name", "name")?;
+            unwrap_result_json(crate::lm_admin::create_key(_name))
+        }
+        "lm_admin_key_revoke" => {
+            let _id: String = web_runtime::decode_required(&args, "id", "id")?;
+            unwrap_result_json(crate::lm_admin::revoke_key(_id))
+        }
+        "lm_admin_token_rotate_server" => {
+            unwrap_result_json(crate::lm_admin::rotate_server_token())
+        }
+        "lm_admin_token_clear_pending" => {
+            unwrap_result_json(crate::lm_admin::clear_pending_token())
         }
         // Repo registration + plan versioning + approval gate (Mission steps 1 & 7).
         "repo_register" => {

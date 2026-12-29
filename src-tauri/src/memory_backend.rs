@@ -1,7 +1,7 @@
 //! 本地语义索引、向量检索与 L1 记忆重要度计算。
 
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -235,6 +235,81 @@ pub async fn memory_semantic_index_build(
         }
         Err(error) => Err(error),
     }
+}
+/// Fetch model list from the internal LM Studio sidecar and filter to embedding/RAG types.
+/// Returns a list of {key, display_name, type} for models suitable as embedding services.
+pub async fn memory_semantic_model_list(
+    _telemetry: crate::web_runtime::State<'_, crate::telemetry_store::TelemetryStore>,
+) -> Result<Value, String> {
+    // Internal LM Studio sidecar: browser cannot reach it directly, so the
+    // backend fetches the model list on its behalf. Uses the same base URL as
+    // the LM Studio admin plugin (HIVEDOCK_LM_STUDIO_URL env, default internal
+    // sidecar). The bearer token comes from the lm_api_token Docker Secret.
+    let base_url = std::env::var("HIVEDOCK_LM_STUDIO_URL")
+        .ok()
+        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "http://hivedock-lmstudio:1234".to_string());
+    // Use the lm_api_token docker secret for bearer auth; fall back to no auth if missing.
+    let api_key = std::env::var("HIVEDOCK_LM_API_TOKEN_FILE")
+        .ok()
+        .and_then(|p| {
+            std::fs::read_to_string(p.trim()).ok().map(|s| s.trim().to_string())
+        })
+        .filter(|k| !k.is_empty());
+    let client = crate::lm_admin::client(30)?;
+    let mut req = client.get(&format!("{}/api/v1/models", base_url));
+    if let Some(key) = &api_key {
+        req = req.bearer_auth(key);
+    }
+    let resp = req.send().await.map_err(|e| format!("konnte Modelle nicht laden von {}: {e}", base_url))?;
+    let status = resp.status().as_u16();
+    let text = resp.text().await.unwrap_or_default();
+    let value: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({}));
+    if ! (200..300).contains(&status) {
+        return Err(format!("Modell-Abfrage zurückgegeben HTTP {status}"));
+    }
+    let models = value
+        .get("models")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    // Keep only embedding or RAG-type models (type == "embedding" or type contains "rag")
+    let filtered: Vec<Value> = models
+        .into_iter()
+        .filter_map(|m| {
+            let mtype = m.get("type").and_then(|v| v.as_str())?.to_lowercase();
+            let is_embedding = mtype == "embedding";
+            let is_rag = mtype.contains("rag")
+                || m
+                    .get("display_name")
+                    .and_then(|n| n.as_str())
+                    .map(|n| n.to_lowercase().contains("rag"))
+                    .unwrap_or(false);
+            if is_embedding || is_rag {
+                Some(m)
+            } else {
+                None
+            }
+        })
+        .collect();
+    let out: Vec<Value> = filtered
+        .into_iter()
+        .map(|m| {
+            let key = m.get("key").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let disp = m
+                .get("display_name")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&key)
+                .to_string();
+            json!({
+                "key": key,
+                "display_name": disp,
+                "type": m.get("type").and_then(|v| v.as_str()).unwrap_or("unknown")
+            })
+        })
+        .collect();
+    Ok(json!({ "models": out }).into())
 }
 
 /// 定时自动构建设置：开关 + 构建间隔（小时）。默认开、6 小时——比 L2/L3 的

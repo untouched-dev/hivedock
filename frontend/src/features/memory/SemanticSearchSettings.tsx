@@ -42,6 +42,7 @@ type Draft = {
   env: string
 }
 type TestResult = { dimension: number; model: string; latency_ms: number }
+type ModelSuggestion = { key: string; display_name: string; type: string }
 type Field = 'baseUrl' | 'model' | 'apiKey' | 'proxy' | 'command' | 'args' | 'env'
 type Errors = Partial<Record<Field, string>>
 
@@ -93,6 +94,7 @@ export function SemanticSearchSettings() {
   const [operation, setOperation] = useState<'test' | 'save' | null>(null)
   const [feedback, setFeedback] = useState<'saved' | 'saveFailed' | 'testFailed' | null>(null)
   const [result, setResult] = useState<TestResult | null>(null)
+  const [modelSuggestions, setModelSuggestions] = useState<ModelSuggestion[]>([])
   const [errors, setErrors] = useState<Errors>({})
   const advanced = useRef<HTMLDetailsElement>(null)
   const alive = useRef(false)
@@ -118,9 +120,19 @@ export function SemanticSearchSettings() {
     }
   }, [])
 
+  const loadModelSuggestions = useCallback(async () => {
+    try {
+      const data = await invoke<{ models: ModelSuggestion[] }>('memory_semantic_model_list')
+      if (alive.current) setModelSuggestions(data.models ?? [])
+    } catch {
+      // suggestions are optional; failures are silently ignored
+    }
+  }, [])
+
   useEffect(() => {
     alive.current = true
     void load()
+    void loadModelSuggestions()
     return () => {
       alive.current = false
       loadSequence.current += 1
@@ -335,18 +347,42 @@ export function SemanticSearchSettings() {
             {fieldError('baseUrl')}
           </div>
           <div className="min-w-0 space-y-1.5">
-            <label htmlFor={`${id}-model`} className={labelClass}>{t('settings.semanticSearch.model')}</label>
-            <input
-              id={`${id}-model`}
-              value={draft.model}
-              onChange={event => edit({ model: event.target.value })}
-              placeholder={LOCAL_DEFAULT_MODEL}
-              spellCheck={false}
-              autoComplete="off"
-              aria-invalid={Boolean(errors.model)}
-              aria-describedby={describedBy('model')}
-              className={inputClass}
-            />
+            <label htmlFor={`${id}-model`} className={labelClass}>
+              {t('settings.semanticSearch.model')}
+            </label>
+            <div className="relative min-w-0">
+              <input
+                id={`${id}-model`}
+                value={draft.model}
+                onChange={event => edit({ model: event.target.value })}
+                placeholder={LOCAL_DEFAULT_MODEL}
+                spellCheck={false}
+                autoComplete="off"
+                aria-invalid={Boolean(errors.model)}
+                aria-describedby={describedBy('model')}
+                className={inputClass}
+              />
+              {modelSuggestions.length > 0 && (
+                <div className="absolute z-10 w-full mt-1 rounded-md border border-[var(--app-stroke)] bg-[var(--app-surface)] shadow-lg max-h-48 overflow-y-auto">
+                  {modelSuggestions.map((suggestion) => (
+                    <button
+                      key={suggestion.key}
+                      type="button"
+                      onClick={() => {
+                        edit({ model: suggestion.key })
+                        setModelSuggestions([])
+                      }}
+                      className="w-full text-left px-3 py-2 text-xs text-[var(--app-text)] hover:bg-[var(--app-hover)] hover:text-[var(--app-accent)]"
+                    >
+                      <div className="font-medium">{suggestion.display_name}</div>
+                      <div className="text-[var(--app-secondary)] text-[10px]">
+                        {suggestion.key} ({suggestion.type})
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
             {fieldError('model')}
           </div>
           {draft.mode === 'remote' && (
