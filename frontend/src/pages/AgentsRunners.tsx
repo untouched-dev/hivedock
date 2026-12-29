@@ -322,6 +322,7 @@ export function AgentsRunners({ active = true }: { active?: boolean }) {
   const [plans, setPlans] = useState<ProjectPlan[]>([])
   const [readiness, setReadiness] = useState<ReadinessReport | null>(null)
   const [readinessTeamId, setReadinessTeamId] = useState('')
+  const [planGenTeamId, setPlanGenTeamId] = useState('')
   const [repoName, setRepoName] = useState('')
   const [repoUrl, setRepoUrl] = useState('')
   const [repoPath, setRepoPath] = useState('')
@@ -432,6 +433,7 @@ export function AgentsRunners({ active = true }: { active?: boolean }) {
       setPlans(pls)
       setTaskTeamId((cur) => cur || ps.teams[0]?.id || '')
       setReadinessTeamId((cur) => cur || ps.teams[0]?.id || '')
+      setPlanGenTeamId((cur) => cur || ps.teams[0]?.id || '')
     } catch (e) {
       flash('err', e instanceof Error ? e.message : String(e))
     } finally {
@@ -762,6 +764,17 @@ export function AgentsRunners({ active = true }: { active?: boolean }) {
     } finally {
       setTeamBusy(false)
     }
+  }
+
+  async function generatePlan() {
+    if (!planGenTeamId) {
+      flash('err', t('hubPages.agentsRunners.planGenerateRequired'))
+      return
+    }
+    await runTeamAction(
+      () => invoke('generate_plan', { input: { team_id: planGenTeamId, only_approved: true } }),
+      t('hubPages.agentsRunners.planGenerated'),
+    )
   }
 
   const inputClass =
@@ -1678,6 +1691,20 @@ export function AgentsRunners({ active = true }: { active?: boolean }) {
                 <Workflow className="h-4 w-4 text-[var(--app-accent)]" />
                 {t('hubPages.agentsRunners.plansTitle', { count: plans.length })}
               </h2>
+              <div className="mb-3 flex flex-wrap items-end gap-2 rounded-lg border border-[var(--app-stroke)] bg-[var(--app-layer)] p-2.5">
+                <label className="flex flex-1 flex-col gap-1 text-xs text-[var(--app-text)]">
+                  {t('hubPages.agentsRunners.planGenTeamLabel')}
+                  <select value={planGenTeamId} onChange={(e) => setPlanGenTeamId(e.target.value)} className={inputClass}>
+                    {(pipeline?.teams ?? []).map((team) => (
+                      <option key={team.id} value={team.id}>{team.name}</option>
+                    ))}
+                  </select>
+                </label>
+                <button type="button" disabled={teamBusy || (pipeline?.teams.length ?? 0) === 0} onClick={() => void generatePlan()} className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50">
+                  <Workflow className="h-3.5 w-3.5" />
+                  {t('hubPages.agentsRunners.generatePlanBtn')}
+                </button>
+              </div>
               {plans.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-[var(--app-control-stroke)] bg-[var(--app-surface)] p-6 text-center text-xs text-[var(--app-secondary)]">
                   {t('hubPages.agentsRunners.plansEmpty')}

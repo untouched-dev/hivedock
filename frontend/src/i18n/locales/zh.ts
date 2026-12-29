@@ -3916,6 +3916,10 @@ const zh = {
       readinessReady: '已生产就绪 — 所有标准均已满足。',
       readinessNotReady: '尚未生产就绪 — 下方为未满足的标准。',
       readinessRequired: '请选择一个团队。',
+      planGenTeamLabel: '用于生成计划的团队',
+      generatePlanBtn: '从已批准提案生成计划',
+      planGenerated: '计划已生成（草稿，版本 1）。',
+      planGenerateRequired: '请选择一个团队。',
     },
   },
 }

@@ -3918,6 +3918,10 @@ const en: TranslationSchema = {
       readinessReady: 'Production-ready — all criteria met.',
       readinessNotReady: 'Not production-ready yet — open criteria below.',
       readinessRequired: 'Pick a team.',
+      planGenTeamLabel: 'Team for plan generation',
+      generatePlanBtn: 'Generate plan from approved proposals',
+      planGenerated: 'Plan generated (draft, version 1).',
+      planGenerateRequired: 'Pick a team.',
     },
   },
 }
