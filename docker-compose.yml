@@ -140,6 +140,61 @@ services:
       retries: 3
       start_period: 10s
 
+  # LM Studio Sidecar (arasemco unified image): the FULL LM Studio desktop app
+  # streamed to the browser via Selkies (WebUI, port 3000) plus the llmster
+  # OpenAI-compatible API (port 1234) in the same container. Chosen over the
+  # linuxserver GUI-HTTP image and the treyturner headless+separate-UI stack:
+  # only this one ships a real desktop WebUI and an integrated API. Replaces
+  # the former Ollama sidecar (removed 2026-12-29).
+  # NOTE: this host has no compute GPU (ASPEED BMC graphics only), so inference
+  # is CPU-only — fine for small decision/embedding models; keep the nvidia
+  # device reservation out until a GPU runtime exists here.
+  # Routes (DNS needed: lmstudio.untouched.dev + llm.untouched.dev ->
+  # 85.215.93.171): the API serves /v1/models, /v1/chat/completions and
+  # /v1/embeddings for HiveDock (decision model "openai" provider, semantic
+  # search) and other agents. API auth: the llmster token comes from the
+  # lm_api_token compose secret (never plaintext here); a linuxserver
+  # custom-init hook (deploy/lmstudio/) seeds llmster's token store from it
+  # before the service starts — fail-closed if the secret is missing.
+  # Clients send it as Authorization: Bearer sk-lm-...
+  lmstudio:
+    image: ghcr.io/arasemco/lmstudio:latest
+    container_name: hivedock-lmstudio
+    restart: unless-stopped
+    environment:
+      LM_API_TOKEN_FILE: "/run/secrets/lm_api_token"
+    secrets:
+      - lm_api_token
+    volumes:
+      # Existing model storage from the standalone arasemco stack (uid 911 =
+      # the image's `abc` user; keep PUID/PGID unset so ownership matches).
+      - /srv/workspace/llm/docker-lm-studio/data/models:/config/.lmstudio/models
+      # llmster API-token seeding hook (linuxserver custom init).
+      - ./deploy/lmstudio/10-lm-api-token.sh:/custom-cont-init.d/10-lm-api-token.sh:ro
+      - ./deploy/lmstudio/lm_token.py:/opt/hivedock-lmstudio/lm_token.py:ro
+      # Token-aware copy of the image's s6 llmster service (readiness probe
+      # must present the secret token; upstream script probes unauthenticated).
+      - ./deploy/lmstudio/llmster-run:/etc/services.d/llmster/run:ro
+    healthcheck:
+      # Image default probes /v1/models without a token -> 401 once auth is on.
+      test: ["CMD-SHELL", "curl -sf -H \"Authorization: Bearer $(tr -d '[:space:]' < /run/secrets/lm_api_token)\" http://127.0.0.1:1234/v1/models"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 40s
+    networks:
+      - bkg_net
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=bkg_net"
+      # NO Traefik routes published on purpose: lmstudio.untouched.dev and
+      # llm.untouched.dev both resolve to this host, but the Selkies desktop
+      # has no auth configured and this llmster build ignores the seeded API
+      # token (verified 2026-12-29: unauthenticated 200). Publish the UI route
+      # only with Selkies basic-auth set, and the API route only with an
+      # llmster build that enforces tokens (treyturner image does: 401/200).
+      # Until then both stay reachable only inside bkg_net.
+
   # Real CLI Agents Sidecar: installs official @anthropic-ai/claude-code,
   # @openai/codex, and @google/gemini-cli into shared /opt/agents volume so
   # both hivedock-agents and hivedock-webui can execute real agent CLIs.
@@ -175,33 +230,6 @@ services:
       retries: 3
       start_period: 20s
 
-  ollama:
-    image: docker.io/ollama/ollama:latest
-    ports:
-      - 7869:11434
-    volumes:
-      - .:/code
-      - ./ollama/ollama:/root/.ollama
-    container_name: ollama
-    pull_policy: always
-    tty: true
-    restart: always
-    environment:
-      - OLLAMA_KEEP_ALIVE=24h
-      - OLLAMA_HOST=0.0.0.0
-    labels:
-      - "traefik.enable=true"
-      - "traefik.docker.network=bkg_net"
-      - "traefik.http.routers.ollama.rule=Host(`ollama.untouched.dev`)"
-      - "traefik.http.routers.ollama.entrypoints=websecure"
-      - "traefik.http.routers.ollama.tls=true"
-      - "traefik.http.routers.ollama.tls.certresolver=le"
-      - "traefik.http.routers.ollama.service=ollama"
-      - "traefik.http.services.ollama.loadbalancer.server.port=11434"
-    networks:
-      - bkg_net
-
-
 volumes:
   hivedock_data:
   hivedock_agents_opt:
@@ -219,6 +247,8 @@ secrets:
     file: /srv/workspace/secrets/hivedock/hf_s3_access_key_id
   hf_s3_secret_access_key:
     file: /srv/workspace/secrets/hivedock/hf_s3_secret_access_key
+  lm_api_token:
+    file: /srv/workspace/secrets/hivedock/lm_api_token
 
 networks:
   bkg_net:

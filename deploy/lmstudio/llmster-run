@@ -1,0 +1,69 @@
+#!/bin/bash
+set -e
+
+USER_NAME=abc
+HOME_DIR=/config
+LM_HOME="${HOME_DIR}/.lmstudio"
+LM_BIN="${LM_HOME}/bin/lms"
+MODEL_NS="nomic-ai/nomic-embed-text-v1.5-GGUF"
+MODEL_FILE="nomic-embed-text-v1.5.Q8_0.gguf"
+MODEL_PATH="${LM_HOME}/models/${MODEL_NS}/${MODEL_FILE}"
+MODEL_ID="text-embedding-nomic-embed-text-v1.5@q8_0"
+BIND_ADDR="0.0.0.0"
+PORT=1234
+
+export USER="${USER_NAME}"
+export HOME="${HOME_DIR}"
+export DISPLAY=":1"
+export XAUTHORITY="${HOME}/.Xauthority"
+export PATH="${LM_HOME}/bin:${PATH}"
+
+# Wait for lms binary to be available
+while [ ! -x "${LM_BIN}" ]
+do
+    echo "Waiting for lms binary..."
+    sleep 1
+done
+
+echo "Starting LM Studio daemon..."
+s6-setuidgid "${USER_NAME}" "${LM_BIN}" daemon up
+
+echo "Starting API server on ${BIND_ADDR}:${PORT}..."
+s6-setuidgid "${USER_NAME}" "${LM_BIN}" server start --bind "${BIND_ADDR}" --port "${PORT}"
+
+# Wait for server to be ready
+echo "Waiting for server to be ready..."
+# Hivedock patch: llmster requires the compose-secret API token; the
+# readiness probe must present it or it would 401 until timeout.
+AUTH_HEADER=""
+if [ -r /run/secrets/lm_api_token ]; then
+    AUTH_HEADER="Authorization: Bearer $(tr -d '[:space:]' < /run/secrets/lm_api_token)"
+fi
+timeout=30
+while [ $timeout -gt 0 ]
+do
+    if [ -n "${AUTH_HEADER}" ]; then
+        ready_ok=$(curl -sf -H "${AUTH_HEADER}" "http://127.0.0.1:${PORT}/v1/models" > /dev/null 2>&1 && echo 1 || echo 0)
+    else
+        ready_ok=$(curl -sf "http://127.0.0.1:${PORT}/v1/models" > /dev/null 2>&1 && echo 1 || echo 0)
+    fi
+    if [ "${ready_ok}" = "1" ]; then
+        echo "Server is ready!"
+        break
+    fi
+    sleep 1
+    timeout=$((timeout - 1))
+done
+
+if [ $timeout -eq 0 ]
+then
+    echo "ERROR: Server failed to start within 30 seconds"
+    exit 1
+fi
+
+if [ -f "${MODEL_PATH}" ]
+then s6-setuidgid "${USER_NAME}" "${LM_BIN}" load "${MODEL_NS}/${MODEL_FILE}" --identifier "${MODEL_ID}"
+fi
+
+echo "Streaming logs..."
+exec s6-setuidgid "${USER_NAME}" "${LM_BIN}" log stream
