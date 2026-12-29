@@ -114,8 +114,8 @@ fn domain_store() -> Result<TelemetryStore, String> {
 
 fn normalize_config(mut config: MemoryDomainConfig) -> Result<MemoryDomainConfig, String> {
     config.provider = config.provider.trim().to_ascii_lowercase();
-    if !matches!(config.provider.as_str(), "jev" | "ollama") {
-        return Err("决策模型提供方只能是 jev 或 ollama".into());
+    if !matches!(config.provider.as_str(), "jev" | "ollama" | "openai") {
+        return Err("决策模型提供方只能是 jev、ollama 或 openai（OpenAI 兼容）".into());
     }
     config.endpoint = config.endpoint.trim().trim_end_matches('/').to_string();
     let url = reqwest::Url::parse(&config.endpoint)
@@ -309,6 +309,14 @@ impl DecisionClient {
         if config.provider == "ollama" && config.model.trim().is_empty() {
             return Err("请选择 Ollama 决策模型".into());
         }
+        if config.provider == "openai" {
+            if config.model.trim().is_empty() {
+                return Err("请选择 OpenAI 兼容决策模型".into());
+            }
+            if config.api_key.trim().is_empty() {
+                return Err("OpenAI 兼容端点需要 API 密钥".into());
+            }
+        }
         // 与决策模型配置同库读取：MCP stdio 运行时是独立进程，没有共享存储，
         // 这样它也遵循应用的网络代理设置。
         let proxy = crate::network_proxy::load(store);
@@ -329,7 +337,11 @@ impl DecisionClient {
     }
 
     fn provider_label(&self) -> &'static str {
-        if self.config.provider == "ollama" { "Ollama" } else { "JEV" }
+        match self.config.provider.as_str() {
+            "ollama" => "Ollama",
+            "openai" => "OpenAI",
+            _ => "JEV",
+        }
     }
 
     fn ollama_base_url(&self) -> &str {
@@ -412,6 +424,11 @@ impl DecisionClient {
         timeout_override: Option<Duration>,
         refresh: bool,
     ) -> OllamaDecisionMode {
+        // OpenAI-compatible gateways only serve the chat contract; skip the
+        // Ollama /api/show capability probe entirely.
+        if self.config.provider == "openai" {
+            return OllamaDecisionMode::Chat;
+        }
         if self.is_explicit_ollama_system_one_endpoint() {
             return OllamaDecisionMode::SystemOne;
         }
@@ -531,6 +548,9 @@ impl DecisionClient {
         instructions: String,
         options: DecisionRequestOptions,
     ) -> Result<Value, String> {
+        if self.config.provider == "openai" {
+            return self.openai_chat_async(state, instructions, options).await;
+        }
         let config = &self.config;
         let timeout = self.effective_timeout(options.timeout_override, options.allow_exceed_configured);
         let mut payload = json!({
@@ -586,6 +606,69 @@ impl DecisionClient {
         Ok(parsed)
     }
 
+    /// OpenAI-compatible gateways (e.g. the self-hosted Manifest gateway) serve
+    /// the same decision contract through `POST /chat/completions` with Bearer
+    /// auth. The response envelope differs from Ollama: the decision JSON rides
+    /// in `choices[0].message.content` instead of `message.content`. No
+    /// `response_format` is sent so gateways whose upstream models lack JSON
+    /// mode still work; the instructions demand JSON and code-fence stripping
+    /// tolerates minor wrapping.
+    async fn openai_chat_async(
+        &self,
+        state: String,
+        instructions: String,
+        options: DecisionRequestOptions,
+    ) -> Result<Value, String> {
+        let config = &self.config;
+        let label = self.provider_label();
+        let timeout = self.effective_timeout(options.timeout_override, options.allow_exceed_configured);
+        let base = config.endpoint.trim().trim_end_matches('/');
+        let payload = json!({
+            "model": config.model,
+            "messages": [
+                { "role": "system", "content": instructions },
+                { "role": "user", "content": state },
+            ],
+            "stream": false,
+            "temperature": 0,
+        });
+        let response = self.http
+            .post(format!("{base}/chat/completions"))
+            .bearer_auth(&config.api_key)
+            .timeout(timeout)
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|error| {
+                if error.is_timeout() {
+                    self.format_timeout_error(timeout)
+                } else {
+                    error.to_string()
+                }
+            })?;
+        let status = response.status();
+        let text = response.text().await.map_err(|error| {
+            if error.is_timeout() {
+                self.format_timeout_error(timeout)
+            } else {
+                error.to_string()
+            }
+        })?;
+        if !status.is_success() {
+            let excerpt = text.chars().take(500).collect::<String>();
+            let excerpt = if config.api_key.is_empty() { excerpt } else { excerpt.replace(&config.api_key, "[key]") };
+            return Err(format!("{label} HTTP {status}: {excerpt}"));
+        }
+        let envelope: Value = serde_json::from_str(&text)
+            .map_err(|error| format!("{label} 响应不是有效 JSON: {error}"))?;
+        if let Some(error) = envelope.get("error").and_then(Value::as_str) { return Err(format!("{label}: {error}")); }
+        let content = envelope.pointer("/choices/0/message/content").and_then(Value::as_str)
+            .ok_or_else(|| format!("{label} 响应缺少 choices[0].message.content"))?;
+        let normalized = content.trim().trim_start_matches("```json").trim_start_matches("```")
+            .trim_end_matches("```").trim();
+        serde_json::from_str(normalized).map_err(|error| format!("{label} 决策内容不是有效 JSON: {error}"))
+    }
+
 }
 
 #[derive(Clone, Serialize)]
@@ -637,8 +720,27 @@ async fn ollama_chat_test_async(
     })
 }
 
+async fn openai_chat_test_async(
+    client: &DecisionClient,
+    options: DecisionRequestOptions,
+) -> Result<MemoryDomainTestResult, String> {
+    let value = client.openai_chat_async(
+        "The user is preparing for a job interview.".into(),
+        "Return only JSON with one numeric field probability (0..1) indicating whether this query belongs to job_search.".into(),
+        options,
+    ).await?;
+    Ok(MemoryDomainTestResult {
+        model: client.config.model.clone(),
+        probability: value.get("probability").and_then(Value::as_f64)
+            .ok_or_else(|| format!("{} 测试响应缺少 probability", client.provider_label()))?,
+    })
+}
+
 async fn test_decision_client_async(client: &DecisionClient) -> Result<MemoryDomainTestResult, String> {
     let options = client.ollama_request_options(false);
+    if client.config.provider == "openai" {
+        return openai_chat_test_async(client, options).await;
+    }
     if client.config.provider == "ollama" {
         match client.resolve_ollama_mode_async(None, true).await {
             OllamaDecisionMode::SystemOne => match system_one_test_async(client, options).await {
@@ -1674,6 +1776,35 @@ mod tests {
         assert!(requests[1].starts_with("POST /api/chat "));
         assert!(requests[2].starts_with("POST /v1/systemone "));
         assert!(requests[3].starts_with("POST /v1/systemone "));
+        assert!(worker.join().unwrap());
+    }
+
+    #[test]
+    fn openai_provider_serves_decisions_via_chat_completions() {
+        // normalize_config accepts the OpenAI-compatible provider with HTTPS.
+        let normalized = normalize_config(MemoryDomainConfig {
+            enabled: true, provider: "openai".into(), endpoint: "https://gateway.example.com/v1".into(),
+            model: "auto".into(), ..Default::default()
+        }).unwrap();
+        assert_eq!(normalized.provider, "openai");
+
+        let (endpoint, received, worker) = scripted_http_server(vec![
+            // Fenced JSON content exercises the code-fence stripping.
+            (200, json!({ "choices": [ { "message": { "content": "```json\n{\"probability\": 0.87}\n```" } } ] })),
+        ]);
+        let store = TelemetryStore::in_memory();
+        let mut config = decision_config("openai", endpoint);
+        config.model = "auto".into();
+        store.app_setting_set(JEV_CONFIG_SETTING_KEY, &config).unwrap();
+
+        let client = DecisionClient::new(config, &store).unwrap();
+        let tested = crate::web_runtime::async_runtime::block_on(test_decision_client_async(&client)).unwrap();
+        assert_eq!(tested.model, "auto");
+        assert!((tested.probability - 0.87).abs() < 1e-6);
+
+        let request = received.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(request.starts_with("POST /chat/completions "), "unexpected request: {request}");
+        assert!(request.to_ascii_lowercase().contains("authorization: bearer"));
         assert!(worker.join().unwrap());
     }
 

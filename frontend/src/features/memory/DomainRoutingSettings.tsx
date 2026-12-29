@@ -11,7 +11,7 @@ import {
   type ModelProxyConfig,
 } from '../network/ModelProxyControl'
 
-type DecisionProvider = 'jev' | 'ollama'
+type DecisionProvider = 'jev' | 'ollama' | 'openai'
 
 type DomainConfig = {
   enabled: boolean
@@ -102,6 +102,11 @@ export function DomainRoutingSettings() {
         model: 'jev-latest',
         timeout_ms: 8000,
       })
+      return
+    }
+    if (provider === 'openai') {
+      // Gateway base URL is operator-specific (must include /v1); no default.
+      updateConfig({ provider, endpoint: '', model: '', timeout_ms: 30000 })
       return
     }
     updateConfig({ provider, endpoint: 'http://localhost:11434', model: '', timeout_ms: 30000 })
@@ -218,7 +223,9 @@ export function DomainRoutingSettings() {
   }
   const canDecide = config.provider === 'ollama'
     ? !!config.model.trim()
-    : config.has_api_key || !!apiKey.trim()
+    : config.provider === 'openai'
+      ? !!config.model.trim() && (config.has_api_key || !!apiKey.trim())
+      : config.has_api_key || !!apiKey.trim()
 
   return (
     <section className="space-y-3">
@@ -264,12 +271,18 @@ export function DomainRoutingSettings() {
               {t('memory.domainPrivacyOllama')}
             </p>
           )}
+          {config.provider === 'openai' && (
+            <p className="rounded-md bg-[var(--app-layer)] px-3 py-2 text-xs leading-5 text-[var(--app-secondary)]">
+              {t('memory.domainPrivacyOpenai')}
+            </p>
+          )}
 
           <div className="grid gap-3 md:grid-cols-2">
             <label className={labelClass}>{t('memory.domainProvider')}
               <select value={config.provider} onChange={(event) => changeProvider(event.target.value as DecisionProvider)} className={inputClass}>
-                <option value="jev">TypeSafe JEV · default</option>
-                <option value="ollama">Ollama · local</option>
+                <option value="jev">{t('memory.domainProviderJev')}</option>
+                <option value="ollama">{t('memory.domainProviderOllama')}</option>
+                <option value="openai">{t('memory.domainProviderOpenai')}</option>
               </select>
             </label>
             <div className="min-w-0">
@@ -296,19 +309,22 @@ export function DomainRoutingSettings() {
                 options={config.provider === 'ollama' ? models : []}
                 onValueChange={model => updateConfig({ model })}
                 label={t('memory.domainModel')}
-                placeholder={config.provider === 'ollama' ? t('memory.domainOllamaModelPlaceholder') : 'jev-latest'}
+                placeholder={config.provider === 'ollama' ? t('memory.domainOllamaModelPlaceholder') : config.provider === 'openai' ? t('memory.domainOpenaiModelPlaceholder') : 'jev-latest'}
                 className="mt-1.5"
               />
             </div>
             <label className={labelClass}>{t('memory.domainEndpoint')}
               <input value={config.endpoint} onChange={(event) => updateConfig({ endpoint: event.target.value })} className={`${inputClass} font-mono`} />
             </label>
+            {config.provider === 'openai' && (
+              <p className="-mt-2 text-xs text-[var(--app-secondary)] md:col-span-2">{t('memory.domainOpenaiEndpointHint')}</p>
+            )}
             <label className={labelClass}>{t('memory.domainTimeout')}
               <input type="number" min={250} max={120000} step={250} value={config.timeout_ms} onChange={(event) => updateConfig({ timeout_ms: Number(event.target.value) })} className={`${inputClass} font-mono`} />
             </label>
-            {config.provider === 'jev' && (
-              <label className={`${labelClass} md:col-span-2`}>TypeSafe API Key
-                <input type="password" value={apiKey} onChange={(event) => setApiKey(event.target.value)} placeholder={config.has_api_key ? t('memory.domainKeyConfigured') : 'TYPESAFE_API_KEY'} autoComplete="off" className={`${inputClass} font-mono`} />
+            {(config.provider === 'jev' || config.provider === 'openai') && (
+              <label className={`${labelClass} md:col-span-2`}>{config.provider === 'jev' ? 'TypeSafe API Key' : t('memory.domainApiKey')}
+                <input type="password" value={apiKey} onChange={(event) => setApiKey(event.target.value)} placeholder={config.has_api_key ? t('memory.domainKeyConfigured') : (config.provider === 'jev' ? 'TYPESAFE_API_KEY' : '')} autoComplete="off" className={`${inputClass} font-mono`} />
               </label>
             )}
           </div>

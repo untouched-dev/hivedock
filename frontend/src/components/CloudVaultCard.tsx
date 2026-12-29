@@ -19,6 +19,7 @@ import {
   cloudStateStyle,
   mobileEndpoints,
 } from '../lib/cloudVaultUi'
+import { cloudSyncReportMessage, memoryMessage } from '../lib/memoryMessages'
 import { CloudMobileConnectFields } from './CloudMobileConnectFields'
 import type { CloudConflict } from '../types/cloudVault'
 
@@ -273,7 +274,7 @@ export function CloudVaultCard({
             {status?.last_sync_at && (
               <span>
                 {t('memory.cloudCard.lastSync', { time: new Date(status.last_sync_at).toLocaleString() })}
-                {status.last_report ? ` · ${status.last_report}` : ''}
+                {status.last_report ? ` · ${cloudSyncReportMessage(status.last_report, t)}` : ''}
               </span>
             )}
           </div>
@@ -307,7 +308,7 @@ export function CloudVaultCard({
             </div>
           )}
           {lastSyncReport && lastSyncReport.errors.length > 0 && (
-            <p role="alert" className="text-amber-700 dark:text-amber-300">{lastSyncReport.errors[0]}</p>
+            <p role="alert" className="text-amber-700 dark:text-amber-300">{memoryMessage(lastSyncReport.errors[0], t)}</p>
           )}
           {lastSyncError && (
             <p role="alert" className="text-red-600 dark:text-red-400">{lastSyncError}</p>

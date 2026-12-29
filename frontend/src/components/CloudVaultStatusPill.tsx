@@ -15,6 +15,7 @@ import {
   cloudStateStyle,
   copyText,
 } from '../lib/cloudVaultUi'
+import { memoryMessage } from '../lib/memoryMessages'
 
 export function CloudVaultStatusPill({
   onOpenCloudSettings,
@@ -214,7 +215,7 @@ export function CloudVaultStatusPill({
             {(probe?.error || syncError) && (
               <div role="alert" className="mt-2 flex items-start gap-1.5 rounded-lg border border-red-500/20 bg-red-500/10 p-2 text-[11px] text-red-700 dark:text-red-300">
                 <AlertCircle size={12} className="mt-0.5 shrink-0" />
-                <span className="min-w-0 break-all">{probe?.error ?? syncError}</span>
+                <span className="min-w-0 break-all">{probe?.error ?? (syncError ? memoryMessage(syncError, t) : null)}</span>
               </div>
             )}
           </section>
