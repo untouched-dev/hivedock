@@ -203,6 +203,44 @@ interface PipelineSnapshot {
   worker?: { queued_tasks: number; running_tasks: number; max_workers: number; paused: boolean } | null
 }
 
+interface RepoRegistration {
+  id: string
+  name: string
+  url?: string | null
+  local_path: string
+  branch?: string | null
+  commit_sha?: string | null
+  status: string
+  created_at: string
+  updated_at: string
+}
+
+interface ProjectPlan {
+  id: string
+  repo_id?: string | null
+  team_id?: string | null
+  status: string
+  current_version: number
+  plan_json: Record<string, unknown>
+  created_at: string
+  updated_at: string
+}
+
+interface ReadinessCriterion {
+  name: string
+  met: boolean
+  detail: string
+}
+
+interface ReadinessReport {
+  team_id: string
+  ready: boolean
+  criteria: ReadinessCriterion[]
+  task_counts: Record<string, number>
+  report_markdown: string
+  generated_at: string
+}
+
 type Tab = 'overview' | 'keys' | 'jobs' | 'automation' | 'team'
 
 const JSON_HEADERS = {
@@ -278,6 +316,15 @@ export function AgentsRunners({ active = true }: { active?: boolean }) {
   const [runnerKind, setRunnerKind] = useState<'cli' | 'remote'>('cli')
   const [runnerBinary, setRunnerBinary] = useState('')
   const [runnerEndpoint, setRunnerEndpoint] = useState('')
+
+  // Repo registration + plan versioning + production-readiness state
+  const [repos, setRepos] = useState<RepoRegistration[]>([])
+  const [plans, setPlans] = useState<ProjectPlan[]>([])
+  const [readiness, setReadiness] = useState<ReadinessReport | null>(null)
+  const [readinessTeamId, setReadinessTeamId] = useState('')
+  const [repoName, setRepoName] = useState('')
+  const [repoUrl, setRepoUrl] = useState('')
+  const [repoPath, setRepoPath] = useState('')
 
   const flash = useCallback((kind: 'ok' | 'err' | 'info', text: string) => {
     setNotice({ kind, text })
@@ -373,13 +420,18 @@ export function AgentsRunners({ active = true }: { active?: boolean }) {
   const loadTeam = useCallback(async () => {
     setTeamBusy(true)
     try {
-      const [os, ps] = await Promise.all([
+      const [os, ps, rs, pls] = await Promise.all([
         invoke<OrchStatus>('orchestrator_status'),
         invoke<PipelineSnapshot>('pipeline_status'),
+        invoke<RepoRegistration[]>('repo_list').catch(() => [] as RepoRegistration[]),
+        invoke<ProjectPlan[]>('plan_list').catch(() => [] as ProjectPlan[]),
       ])
       setOrch(os)
       setPipeline(ps)
+      setRepos(rs)
+      setPlans(pls)
       setTaskTeamId((cur) => cur || ps.teams[0]?.id || '')
+      setReadinessTeamId((cur) => cur || ps.teams[0]?.id || '')
     } catch (e) {
       flash('err', e instanceof Error ? e.message : String(e))
     } finally {
@@ -662,6 +714,54 @@ export function AgentsRunners({ active = true }: { active?: boolean }) {
     setRunnerLabel('')
     setRunnerBinary('')
     setRunnerEndpoint('')
+  }
+
+  async function registerRepo() {
+    if (!repoName.trim() || !repoPath.trim()) {
+      flash('err', t('hubPages.agentsRunners.repoRequired'))
+      return
+    }
+    await runTeamAction(
+      () =>
+        invoke('repo_register', {
+          input: {
+            name: repoName.trim(),
+            url: repoUrl.trim() || undefined,
+            local_path: repoPath.trim(),
+          },
+        }),
+      t('hubPages.agentsRunners.repoRegistered'),
+    )
+    setRepoName('')
+    setRepoUrl('')
+    setRepoPath('')
+  }
+
+  async function deleteRepo(repoId: string) {
+    await runTeamAction(() => invoke('repo_delete', { id: repoId }), t('hubPages.agentsRunners.repoDeleted'))
+  }
+
+  async function releasePlan(planId: string, approved: boolean) {
+    await runTeamAction(
+      () => invoke('plan_release', { plan_id: planId, approved, approved_by: 'operator' }),
+      approved ? t('hubPages.agentsRunners.planReleased') : t('hubPages.agentsRunners.planRejected'),
+    )
+  }
+
+  async function checkReadiness() {
+    if (!readinessTeamId) {
+      flash('err', t('hubPages.agentsRunners.readinessRequired'))
+      return
+    }
+    setTeamBusy(true)
+    try {
+      const report = await invoke<ReadinessReport>('production_readiness', { team_id: readinessTeamId })
+      setReadiness(report)
+    } catch (e) {
+      flash('err', e instanceof Error ? e.message : String(e))
+    } finally {
+      setTeamBusy(false)
+    }
   }
 
   const inputClass =
@@ -1535,6 +1635,117 @@ export function AgentsRunners({ active = true }: { active?: boolean }) {
                   ))
                 )}
               </div>
+            </section>
+
+            <section className="rounded-xl border border-[var(--app-stroke)] bg-[var(--app-surface)] p-4">
+              <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold text-[var(--app-text)]">
+                <HardDrive className="h-4 w-4 text-[var(--app-accent)]" />
+                {t('hubPages.agentsRunners.repoTitle', { count: repos.length })}
+              </h2>
+              <p className="mb-3 text-xs text-[var(--app-secondary)]">{t('hubPages.agentsRunners.repoHint')}</p>
+              <div className="grid gap-2 sm:grid-cols-3">
+                <input value={repoName} onChange={(e) => setRepoName(e.target.value)} placeholder={t('hubPages.agentsRunners.repoNamePlaceholder')} className={inputClass} />
+                <input value={repoUrl} onChange={(e) => setRepoUrl(e.target.value)} placeholder={t('hubPages.agentsRunners.repoUrlPlaceholder')} className={`font-mono ${inputClass}`} />
+                <input value={repoPath} onChange={(e) => setRepoPath(e.target.value)} placeholder={t('hubPages.agentsRunners.repoPathPlaceholder')} className={`font-mono ${inputClass}`} />
+              </div>
+              <div className="mt-3 flex justify-end">
+                <button type="button" disabled={teamBusy} onClick={() => void registerRepo()} className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50">
+                  <HardDrive className="h-3.5 w-3.5" />
+                  {t('hubPages.agentsRunners.registerRepoBtn')}
+                </button>
+              </div>
+              {repos.length > 0 && (
+                <div className="mt-3 space-y-1.5">
+                  {repos.map((r) => (
+                    <div key={r.id} className="flex items-center justify-between gap-2 rounded border border-[var(--app-stroke)] bg-[var(--app-layer)] px-2.5 py-1.5 text-xs">
+                      <div className="min-w-0">
+                        <span className="font-semibold text-[var(--app-text)]">{r.name}</span>
+                        <span className="ml-2 font-mono text-[10px] text-[var(--app-secondary)]">{r.local_path}</span>
+                        {r.branch && <span className="ml-2 rounded bg-[var(--app-selected)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--app-secondary)]">{r.branch}</span>}
+                        {r.commit_sha && <span className="ml-2 font-mono text-[10px] text-[var(--app-secondary)]">{r.commit_sha.slice(0, 8)}</span>}
+                      </div>
+                      <button type="button" onClick={() => void deleteRepo(r.id)} className="rounded p-1 text-[var(--app-secondary)] hover:bg-[var(--app-hover)] hover:text-red-600" title={t('hubPages.agentsRunners.deleteRepoBtn')}>
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            <section>
+              <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold text-[var(--app-text)]">
+                <Workflow className="h-4 w-4 text-[var(--app-accent)]" />
+                {t('hubPages.agentsRunners.plansTitle', { count: plans.length })}
+              </h2>
+              {plans.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-[var(--app-control-stroke)] bg-[var(--app-surface)] p-6 text-center text-xs text-[var(--app-secondary)]">
+                  {t('hubPages.agentsRunners.plansEmpty')}
+                </div>
+              ) : (
+                <div className="grid gap-3 md:grid-cols-2">
+                  {plans.map((p) => (
+                    <div key={p.id} className="rounded-xl border border-[var(--app-stroke)] bg-[var(--app-surface)] p-3.5 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate text-sm font-semibold text-[var(--app-text)]">{p.id}</span>
+                        <span className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${statusTone(p.status === 'released' ? 'pushed' : p.status === 'rejected' ? 'rejected' : 'open')}`}>{p.status}</span>
+                      </div>
+                      <p className="mt-1 font-mono text-[10px] text-[var(--app-secondary)]">
+                        version {p.current_version}{p.repo_id ? ` · ${p.repo_id}` : ''}{p.team_id ? ` · ${p.team_id}` : ''}
+                      </p>
+                      {p.status !== 'released' && p.status !== 'rejected' && (
+                        <div className="mt-2 flex items-center gap-1.5">
+                          <button type="button" disabled={teamBusy} onClick={() => void releasePlan(p.id, true)} className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-700 disabled:opacity-50">
+                            <Check className="h-3 w-3" /> {t('hubPages.agentsRunners.releasePlanBtn')}
+                          </button>
+                          <button type="button" disabled={teamBusy} onClick={() => void releasePlan(p.id, false)} className="inline-flex items-center gap-1 rounded-lg border border-red-500/30 bg-red-500/10 px-2.5 py-1 text-[11px] font-medium text-red-700 hover:bg-red-500/20 dark:text-red-300">
+                            <X className="h-3 w-3" /> {t('hubPages.agentsRunners.rejectPlanBtn')}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            <section className="rounded-xl border border-[var(--app-stroke)] bg-[var(--app-surface)] p-4">
+              <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold text-[var(--app-text)]">
+                <CheckCircle2 className="h-4 w-4 text-[var(--app-accent)]" />
+                {t('hubPages.agentsRunners.readinessTitle')}
+              </h2>
+              <div className="flex flex-wrap items-end gap-2">
+                <label className="flex flex-1 flex-col gap-1 text-xs text-[var(--app-text)]">
+                  {t('hubPages.agentsRunners.readinessTeamLabel')}
+                  <select value={readinessTeamId} onChange={(e) => setReadinessTeamId(e.target.value)} className={inputClass}>
+                    {(pipeline?.teams ?? []).map((team) => (
+                      <option key={team.id} value={team.id}>{team.name}</option>
+                    ))}
+                  </select>
+                </label>
+                <button type="button" disabled={teamBusy || (pipeline?.teams.length ?? 0) === 0} onClick={() => void checkReadiness()} className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50">
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  {t('hubPages.agentsRunners.checkReadinessBtn')}
+                </button>
+              </div>
+              {readiness && (
+                <div className="mt-3 space-y-2">
+                  <div className={`rounded-lg px-3 py-2 text-xs font-semibold ${readiness.ready ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300' : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'}`}>
+                    {readiness.ready ? t('hubPages.agentsRunners.readinessReady') : t('hubPages.agentsRunners.readinessNotReady')}
+                  </div>
+                  <div className="space-y-1">
+                    {readiness.criteria.map((c) => (
+                      <div key={c.name} className="flex items-start gap-2 rounded border border-[var(--app-stroke)] bg-[var(--app-layer)] px-2.5 py-1.5 text-xs">
+                        {c.met ? <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-500" /> : <X className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-500" />}
+                        <div className="min-w-0">
+                          <span className="font-mono text-[10px] text-[var(--app-text)]">{c.name}</span>
+                          <p className="text-[11px] text-[var(--app-secondary)]">{c.detail}</p>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </section>
           </div>
         )}
